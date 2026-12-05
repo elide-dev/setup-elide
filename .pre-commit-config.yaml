@@ -1,6 +1,6 @@
 repos:
 - repo: https://github.com/gitleaks/gitleaks
-  rev: v8.16.3
+  rev: v8.30.1
   hooks:
   - id: gitleaks
 - repo: https://github.com/jumanjihouse/pre-commit-hooks
@@ -8,11 +8,15 @@ repos:
   hooks:
   - id: shellcheck
 - repo: https://github.com/pre-commit/mirrors-eslint
-  rev: v8.38.0
+  rev: v10.17.0
   hooks:
   - id: eslint
+    # Syntax-check the generated JavaScript. Oxlint checks the TypeScript source.
+    args: [--no-config-lookup]
 - repo: https://github.com/pre-commit/pre-commit-hooks
-  rev: v4.4.0
+  rev: v6.0.0
   hooks:
   - id: end-of-file-fixer
+    # Preserve the exact source maps emitted by Bun.
+    exclude: '^dist/.*\.js\.map$'
   - id: trailing-whitespace

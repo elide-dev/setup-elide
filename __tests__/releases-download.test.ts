@@ -510,7 +510,7 @@ describe('downloadRelease', () => {
       const result = await downloadRelease(options)
 
       // Should probe the cache first
-      expect(findMock).toHaveBeenCalledWith('elide', '1.0.0', 'amd64')
+      expect(findMock).toHaveBeenCalledWith('elide-release', '1.0.0', 'amd64')
       // Cache miss → download
       expect(downloadToolMock).toHaveBeenCalled()
       // Extract
@@ -518,7 +518,7 @@ describe('downloadRelease', () => {
       // Store in cache
       expect(cacheDirMock).toHaveBeenCalledWith(
         expect.any(String),
-        'elide',
+        'elide-release',
         '1.0.0',
         'amd64'
       )
@@ -535,7 +535,7 @@ describe('downloadRelease', () => {
       const result = await downloadRelease(options)
 
       // Should probe cache and find it
-      expect(findMock).toHaveBeenCalledWith('elide', '1.0.0', 'amd64')
+      expect(findMock).toHaveBeenCalledWith('elide-release', '1.0.0', 'amd64')
       // Should NOT download or extract
       expect(downloadToolMock).not.toHaveBeenCalled()
       expect(extractTarMock).not.toHaveBeenCalled()
@@ -558,11 +558,15 @@ describe('downloadRelease', () => {
       })
       const result = await downloadRelease(options)
 
-      expect(findMock).toHaveBeenCalledWith('elide', '1.0.0-beta10', 'amd64')
+      expect(findMock).toHaveBeenCalledWith(
+        'elide-release',
+        '1.0.0-beta10',
+        'amd64'
+      )
       expect(downloadToolMock).toHaveBeenCalled()
       expect(cacheDirMock).toHaveBeenCalledWith(
         expect.any(String),
-        'elide',
+        'elide-release',
         '1.0.0-beta10',
         'amd64'
       )
@@ -578,7 +582,11 @@ describe('downloadRelease', () => {
       })
       const result = await downloadRelease(options)
 
-      expect(findMock).toHaveBeenCalledWith('elide', '1.0.0-beta10', 'amd64')
+      expect(findMock).toHaveBeenCalledWith(
+        'elide-release',
+        '1.0.0-beta10',
+        'amd64'
+      )
       expect(downloadToolMock).not.toHaveBeenCalled()
       expect(extractTarMock).not.toHaveBeenCalled()
       expect(cacheDirMock).not.toHaveBeenCalled()
@@ -597,10 +605,14 @@ describe('downloadRelease', () => {
       })
       await downloadRelease(options)
 
-      expect(findMock).toHaveBeenCalledWith('elide', '1.0.0-alpha9', 'aarch64')
+      expect(findMock).toHaveBeenCalledWith(
+        'elide-release',
+        '1.0.0-alpha9',
+        'aarch64'
+      )
       expect(cacheDirMock).toHaveBeenCalledWith(
         expect.any(String),
-        'elide',
+        'elide-release',
         '1.0.0-alpha9',
         'aarch64'
       )
@@ -653,14 +665,14 @@ describe('downloadRelease', () => {
 
       // find should be called with the semver cache key, not the raw tag
       expect(findMock).toHaveBeenCalledWith(
-        'elide',
+        'elide-release',
         '0.0.0-nightly.20260328',
         'amd64'
       )
       // cacheDir should also use the semver key
       expect(cacheDirMock).toHaveBeenCalledWith(
         expect.any(String),
-        'elide',
+        'elide-release',
         '0.0.0-nightly.20260328',
         'amd64'
       )
@@ -681,7 +693,7 @@ describe('downloadRelease', () => {
       const result = await downloadRelease(options)
 
       expect(findMock).toHaveBeenCalledWith(
-        'elide',
+        'elide-release',
         '0.0.0-nightly.20260328',
         'amd64'
       )
@@ -708,7 +720,7 @@ describe('downloadRelease', () => {
       await downloadRelease(arm64Opts)
       // arm64 should download (no cache for this arch)
       expect(downloadToolMock).toHaveBeenCalled()
-      expect(findMock).toHaveBeenCalledWith('elide', '1.0.0', 'aarch64')
+      expect(findMock).toHaveBeenCalledWith('elide-release', '1.0.0', 'aarch64')
     })
   })
 })

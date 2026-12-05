@@ -1,15 +1,15 @@
 FROM node:24-slim AS base
 
 # Install Bun from a pinned, checksum-verified release
-ARG BUN_VERSION=1.3.11
+ARG BUN_VERSION=1.4.5
 RUN apt-get update && apt-get install -y curl unzip && rm -rf /var/lib/apt/lists/* \
     && ARCH=$(dpkg --print-architecture) \
     && if [ "$ARCH" = "amd64" ]; then \
          BUN_ARCH="x64"; \
-         BUN_SHA256="8611ba935af886f05a6f38740a15160326c15e5d5d07adef966130b4493607ed"; \
+         BUN_SHA256="94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb"; \
        elif [ "$ARCH" = "arm64" ]; then \
          BUN_ARCH="aarch64"; \
-         BUN_SHA256="d13944da12a53ecc74bf6a720bd1d04c4555c038dfe422365356a7be47691fdf"; \
+         BUN_SHA256="18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84"; \
        else echo "Unsupported arch: $ARCH" && exit 1; fi \
     && curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-${BUN_ARCH}.zip" \
          -o /tmp/bun.zip \
