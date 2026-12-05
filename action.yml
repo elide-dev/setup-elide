@@ -14,7 +14,7 @@ inputs:
   channel:
     description: 'Channel'
     required: false
-    default: 'nightly'
+    default: 'release'
 
   os:
     description: 'OS'

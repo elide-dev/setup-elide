@@ -208,7 +208,7 @@ describe('telemetry', () => {
     recordMetric('install_duration', 1500, 'millisecond', { os: 'linux' })
     expect(metricsGaugeMock).toHaveBeenCalledWith('install_duration', 1500, {
       unit: 'millisecond',
-      tags: { os: 'linux' }
+      attributes: { os: 'linux' }
     })
   })
 

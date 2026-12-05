@@ -77,7 +77,9 @@ describe('install-shell', () => {
       )
       expect(execMock).toHaveBeenCalledWith('bash', [
         '/tmp/install.sh',
-        '--gha'
+        '--gha',
+        '--channel',
+        'release'
       ])
       expect(result.elidePath).toBe('/usr/local/bin/elide')
       expect(result.version.tag_name).toBe('latest')
@@ -94,6 +96,8 @@ describe('install-shell', () => {
       expect(execMock).toHaveBeenCalledWith('bash', [
         '/tmp/install.sh',
         '--gha',
+        '--channel',
+        'release',
         '--version',
         '1.2.3'
       ])
@@ -134,7 +138,9 @@ describe('install-shell', () => {
         'Bypass',
         '-File',
         '/tmp/install.ps1',
-        '-Gha'
+        '-Gha',
+        '-Channel',
+        'release'
       ])
       expect(result.elidePath).toBe('/usr/local/bin/elide')
       expect(result.version.tag_name).toBe('latest')
@@ -155,6 +161,8 @@ describe('install-shell', () => {
         '-File',
         '/tmp/install.ps1',
         '-Gha',
+        '-Channel',
+        'release',
         '-Version',
         '2.0.0'
       ])

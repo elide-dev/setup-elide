@@ -45,7 +45,7 @@ export interface ElideSetupActionOptions {
   // Desired version of Elide; the special token `latest` resolves the latest version.
   version: string | 'latest'
 
-  // Release channel: 'nightly' (default), 'preview', or 'release'.
+  // Release channel: 'release' (default), 'preview', or 'nightly'.
   channel: ElideChannel
 
   // Installation method: 'archive' (default), 'shell', 'msi', 'pkg', 'apt', or 'rpm'.
@@ -105,7 +105,7 @@ const defaultTargetPath =
  */
 export const defaults: ElideSetupActionOptions = {
   version: 'latest',
-  channel: 'nightly',
+  channel: 'release',
   installer: 'archive',
   telemetry: true,
   no_cache: false,
@@ -182,7 +182,7 @@ export function normalizeChannel(channel: string): ElideChannel {
     case 'stable':
       return 'release'
     default:
-      return 'nightly'
+      return defaults.channel
   }
 }
 
@@ -298,7 +298,7 @@ export function buildOptionsFromInputs(): ElideSetupActionOptions {
     os: normalizeOs(stringInput(OptionName.OS, process.platform) as string),
     arch: normalizeArch(stringInput(OptionName.ARCH, process.arch) as string),
     channel: normalizeChannel(
-      stringInput(OptionName.CHANNEL, 'nightly') as string
+      stringInput(OptionName.CHANNEL, defaults.channel) as string
     ),
     force: booleanInput(OptionName.FORCE, false),
     export_path: booleanInput(OptionName.EXPORT_PATH, true),

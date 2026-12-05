@@ -132,7 +132,7 @@ describe('buildCdnAssetUrl', () => {
     })
     const url = buildCdnAssetUrl(options, 'pkg')
     expect(url.toString()).toBe(
-      'https://elide.zip/artifacts/nightly/latest/elide.macos-arm64.pkg?source=gha'
+      'https://elide.zip/artifacts/release/latest/elide.macos-arm64.pkg?source=gha'
     )
   })
 })
@@ -226,9 +226,9 @@ describe('buildDownloadUrl', () => {
     )
   })
 
-  // --- Channel: nightly (default) ---
+  // --- Channel: release (default) and nightly ---
 
-  it('should default to nightly channel', async () => {
+  it('should default to release channel', async () => {
     const options = buildOptions({
       os: 'linux',
       arch: 'amd64',
@@ -236,7 +236,7 @@ describe('buildDownloadUrl', () => {
     })
     const { url } = await buildDownloadUrl(options)
     expect(url.toString()).toBe(
-      'https://elide.zip/artifacts/nightly/1.0.0/elide.linux-amd64.tgz?source=gha'
+      'https://elide.zip/artifacts/release/1.0.0/elide.linux-amd64.tgz?source=gha'
     )
   })
 
@@ -244,6 +244,7 @@ describe('buildDownloadUrl', () => {
     const options = buildOptions({
       os: 'linux',
       arch: 'amd64',
+      channel: 'nightly',
       version: 'latest'
     })
     const { url } = await buildDownloadUrl(options)
@@ -277,7 +278,7 @@ describe('buildDownloadUrl', () => {
     })
     const { url, archiveType } = await buildDownloadUrl(options)
     expect(url.toString()).toBe(
-      'https://elide.zip/artifacts/nightly/latest/elide.windows-amd64.zip?source=gha'
+      'https://elide.zip/artifacts/release/latest/elide.windows-amd64.zip?source=gha'
     )
     expect(archiveType).toBe(ArchiveType.ZIP)
   })

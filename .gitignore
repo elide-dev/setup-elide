@@ -118,3 +118,4 @@ src/*.js.map
 .dev/target/*
 !.dev/target/.gitkeep
 test-report.xml
+test-results/
