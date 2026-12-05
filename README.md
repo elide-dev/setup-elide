@@ -15,7 +15,7 @@ This repository provides a [GitHub Action][0] to install the [Elide][1] runtime 
   uses: elide-dev/setup-elide@v4
 ```
 
-This installs the latest nightly build of Elide and adds it to the `PATH`.
+This installs the latest release build of Elide and adds it to the `PATH`.
 
 ## Usage Examples
 
@@ -79,7 +79,7 @@ This installs the latest nightly build of Elide and adds it to the `PATH`.
 | Input | Type | Default | Description |
 |---|---|---|---|
 | `version` | `string` | `latest` | Version to install, or `latest` for the newest release |
-| `channel` | `string` | `nightly` | Release channel: `nightly`, `preview`, or `release` |
+| `channel` | `string` | `release` | Release channel: `nightly`, `preview`, or `release` |
 | `installer` | `string` | `archive` | Installation method (see [Installers](#installers) below) |
 | `os` | `string` | _(auto)_ | Target OS override |
 | `arch` | `string` | _(auto)_ | Target architecture override |
