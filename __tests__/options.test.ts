@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'bun:test'
 import buildOptions, {
   normalizeArch,
+  normalizeChannel,
   normalizeOs,
   normalizeInstaller,
   validateInstallerForPlatform
@@ -61,6 +62,21 @@ describe('action options', () => {
     expect(buildOptions({ installer: 'pkg' }).installer).toEqual('pkg')
     expect(buildOptions({ installer: 'apt' }).installer).toEqual('apt')
     expect(buildOptions({ installer: 'rpm' }).installer).toEqual('rpm')
+  })
+})
+
+describe('normalizeChannel', () => {
+  it('defaults empty and unknown channels to release', () => {
+    expect(normalizeChannel('')).toBe('release')
+    expect(normalizeChannel('  ')).toBe('release')
+    expect(normalizeChannel('unknown')).toBe('release')
+  })
+
+  it('recognizes explicit channels and the stable alias', () => {
+    expect(normalizeChannel('release')).toBe('release')
+    expect(normalizeChannel('stable')).toBe('release')
+    expect(normalizeChannel(' Preview ')).toBe('preview')
+    expect(normalizeChannel('NIGHTLY')).toBe('nightly')
   })
 })
 

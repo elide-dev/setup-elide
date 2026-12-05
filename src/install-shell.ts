@@ -37,7 +37,7 @@ async function installViaBash(
   core.info('Downloading Elide install script (bash)')
   const scriptPath = await toolCache.downloadTool(bashScriptUrl)
 
-  const scriptArgs = [scriptPath, '--gha']
+  const scriptArgs = [scriptPath, '--gha', '--channel', options.channel]
   if (
     options.version &&
     options.version !== 'latest' &&
@@ -84,7 +84,15 @@ async function installViaPowerShell(
   core.info('Downloading Elide install script (PowerShell)')
   const scriptPath = await toolCache.downloadTool(powershellScriptUrl)
 
-  const psArgs = ['-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-Gha']
+  const psArgs = [
+    '-ExecutionPolicy',
+    'Bypass',
+    '-File',
+    scriptPath,
+    '-Gha',
+    '-Channel',
+    options.channel
+  ]
   if (
     options.version &&
     options.version !== 'latest' &&

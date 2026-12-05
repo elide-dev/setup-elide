@@ -31,6 +31,13 @@ const reportErrorMock = jest.fn()
 const flushTelemetryMock = jest.fn().mockResolvedValue(undefined)
 
 // Mock modules before any project imports
+mock.module('octokit', () => ({
+  Octokit: class {
+    request = jest.fn().mockResolvedValue({
+      data: { tag_name: '1.0.0', name: 'Elide 1.0.0' }
+    })
+  }
+}))
 mock.module('@actions/exec', () => ({
   exec: execMock,
   getExecOutput: getExecOutputMock
@@ -220,6 +227,11 @@ describe('action', () => {
     setupMocks()
     await main.run()
     expect(setFailedMock).not.toHaveBeenCalled()
+    expect(getInputMock).toHaveBeenCalledWith(OptionName.CHANNEL)
+    expect(initTelemetryMock).toHaveBeenCalledWith(
+      true,
+      expect.objectContaining({ channel: 'release' })
+    )
     expect(getInputMock).toHaveBeenCalledWith(OptionName.VERSION)
     expect(getInputMock).toHaveBeenCalledWith(OptionName.OS)
     expect(getInputMock).toHaveBeenCalledWith(OptionName.ARCH)
@@ -368,13 +380,16 @@ describe('action', () => {
 
   // --- Installer routing tests ---
 
-  it('should use archive installer by default', async () => {
+  it('should use the release archive by default', async () => {
     setupMocks()
-    await main.run({ force: true, installer: 'shell' })
+    await main.run()
     expect(setFailedMock).not.toHaveBeenCalled()
+    expect(downloadToolMock).toHaveBeenCalledWith(
+      expect.stringContaining('/artifacts/release/latest/')
+    )
     expect(setOutputMock).toHaveBeenCalledWith(
-      ActionOutputName.PATH,
-      expect.anything()
+      ActionOutputName.INSTALLER,
+      'archive'
     )
   })
 

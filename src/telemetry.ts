@@ -44,7 +44,7 @@ function scrubEnvVars(input: string): string {
 /**
  * Scrub an entire Sentry event of sensitive data.
  */
-function scrubEvent(event: Event): Event {
+function scrubEvent<T extends Event>(event: T): T {
   delete event.server_name
   delete event.extra
   delete event.user
@@ -149,7 +149,7 @@ export function recordMetric(
   tags?: Record<string, string>
 ): void {
   if (!telemetryEnabled) return
-  Sentry.metrics.gauge(name, value, { unit, tags })
+  Sentry.metrics.gauge(name, value, { unit, attributes: tags })
 }
 
 /**

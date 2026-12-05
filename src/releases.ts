@@ -10,7 +10,7 @@ import { existsSync } from 'node:fs'
 
 const downloadBase = 'https://elide.zip'
 
-const GITHUB_API_VERSION = '2022-11-28'
+const GITHUB_API_VERSION = '2026-03-10'
 
 const GITHUB_DEFAULT_HEADERS = {
   'X-GitHub-Api-Version': GITHUB_API_VERSION
@@ -189,7 +189,7 @@ export function buildCdnAssetUrl(
   options: ElideSetupActionOptions,
   ext: string
 ): URL {
-  const channel = options.channel || 'nightly'
+  const channel = options.channel
   const revision = options.version === 'latest' ? 'latest' : options.version
   const os = cdnOs(options.os)
   const arch = cdnArch(options.arch)
@@ -539,13 +539,14 @@ async function maybeDownload(
   let elidePathTarget = elideHome
   let elideBin: string = `${elideHome}${sep}bin`
   let elideDir: string | null = null
+  const cacheTool = `elide-${options.channel}`
   const cacheVersion = toSemverCacheKey(version.tag_name)
 
   try {
     core.debug(
       `Checking for cached tool 'elide' at version '${version.tag_name}' (cache key: ${cacheVersion})`
     )
-    elideDir = toolCache.find('elide', cacheVersion, options.arch)
+    elideDir = toolCache.find(cacheTool, cacheVersion, options.arch)
   } catch (err) {
     core.debug(`Failed to locate Elide in tool cache: ${err}`)
   }
@@ -599,7 +600,7 @@ async function maybeDownload(
       // cache the tool
       const cachedPath = await toolCache.cacheDir(
         elideHome,
-        'elide',
+        cacheTool,
         cacheVersion,
         options.arch
       )
