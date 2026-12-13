@@ -19,10 +19,10 @@ This installs the latest release build of Elide and adds it to the `PATH`.
 
 ## Python and verified installs
 
-The following inputs are available on this branch ahead of the next release. Use the matching action revision when trying them.
+To try the v5 prerelease, pin `elide-dev/setup-elide@v5.0.0-rc.1`. The `v4` tag still tracks the stable release.
 
 ```yaml
-- uses: elide-dev/setup-elide@main
+- uses: elide-dev/setup-elide@v5.0.0-rc.1
   with:
     version: '1.6.4'
     components: |
@@ -212,7 +212,7 @@ If you choose an installer that doesn't match your platform (e.g., `msi` on Linu
 For GitHub release archives, `compression: auto` prefers gzip on Linux and macOS. Linux streams decompressed data directly from Node into tar. Windows uses ZIP. On slower connections, try `compression: xz` to download fewer bytes. Elide 1.6.4 for Linux AMD64 is 472 MB as xz and 670 MB as gzip.
 
 ```yaml
-- uses: elide-dev/setup-elide@main
+- uses: elide-dev/setup-elide@v5.0.0-rc.1
   with:
     version: '1.6.4'
     compression: xz
@@ -231,7 +231,7 @@ Cache hits trust the local runner. Only share the cache with trusted jobs. Set `
 On GitHub-hosted runners, `telemetry: 'true'` is the default. Self-hosted runners, unrecognized runners and local runs send nothing, including to custom collectors. Set `telemetry: 'false'` to disable both analytics and traces for this action.
 
 ```yaml
-- uses: elide-dev/setup-elide@v4
+- uses: elide-dev/setup-elide@v5.0.0-rc.1
   with:
     telemetry: 'false'
 ```
@@ -247,7 +247,7 @@ The action sends one `setup-elide.install` event and a matching OpenTelemetry tr
 Configure an OTLP/HTTP endpoint to receive traces exclusively. The action skips the PostHog event and sends no data to Elide in this mode.
 
 ```yaml
-- uses: elide-dev/setup-elide@v4
+- uses: elide-dev/setup-elide@v5.0.0-rc.1
   env:
     OTEL_EXPORTER_OTLP_ENDPOINT: https://collector.example.org
     OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}

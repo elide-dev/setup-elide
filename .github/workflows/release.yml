@@ -66,6 +66,7 @@ jobs:
           path: .
           format: spdx-json
           output-file: artifacts/sbom.spdx.json
+          upload-release-assets: false
 
       - name: "Sign: Cosign"
         run: |
@@ -89,7 +90,8 @@ jobs:
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           generate_release_notes: true
-          make_latest: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ !contains(github.ref_name, '-') }}
           fail_on_unmatched_files: true
           files: |
             ${{ env.ARTIFACT }}
@@ -98,6 +100,7 @@ jobs:
             artifacts/setup-elide-${{ github.ref_name }}.tar.gz.cosign-bundle
 
       - name: "Release: Update Major Tag"
+        if: ${{ !contains(github.ref_name, '-') }}
         run: |
           TAG="${GITHUB_REF_NAME}"
           # Extract major version: v4.1.0 -> v4
