@@ -315,3 +315,36 @@ describe('buildDownloadUrl', () => {
     expect(archiveType).toBe(ArchiveType.TXZ)
   })
 })
+
+describe('streaming tar extraction', () => {
+  it('limits xz concurrency on small and large runners', async () => {
+    const { xzThreads } = await import('../src/extract')
+    expect(xzThreads(8, 512 * 1024 ** 2)).toBe(1)
+    expect(xzThreads(2, 8 * 1024 ** 3)).toBe(2)
+    expect(xzThreads(32, 64 * 1024 ** 3)).toBe(4)
+  })
+
+  it('extracts gzip to a fresh directory and rejects corrupt streams', async () => {
+    const { extractTar } = await import('../src/extract')
+    const { mkdtemp, readFile, rm, writeFile } = await import(
+      'node:fs/promises'
+    )
+    const { execFileSync } = await import('node:child_process')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const dir = await mkdtemp(join(tmpdir(), 'elide-tar-'))
+    try {
+      const dest = join(dir, 'target with spaces')
+      const file = join(dir, 'test.tgz')
+      await writeFile(join(dir, 'test.txt'), 'ok')
+      execFileSync('tar', ['-czf', file, '-C', dir, './test.txt'])
+      await extractTar(file, dest, false)
+      expect(await readFile(join(dest, 'test.txt'), 'utf8')).toBe('ok')
+      await writeFile(file, 'corrupt gzip')
+      await expect(extractTar(file, dest, false)).rejects.toThrow()
+      await expect(extractTar(file, dest, true)).rejects.toThrow()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})

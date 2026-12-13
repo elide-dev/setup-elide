@@ -63,6 +63,9 @@ mock.module('@actions/core', () => ({
   group: groupMock,
   summary: summaryMock
 }))
+mock.module('../src/extract', () => ({
+  extractTar: jest.fn().mockResolvedValue('/mock')
+}))
 mock.module('@actions/tool-cache', () => ({
   downloadTool: downloadToolMock,
   extractTar: jest.fn().mockResolvedValue('/mock'),

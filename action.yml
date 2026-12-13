@@ -21,6 +21,11 @@ inputs:
     required: false
     default: ''
 
+  compression:
+    description: 'Preferred Unix archive compression (auto, gzip, xz)'
+    required: false
+    default: 'auto'
+
   verify:
     description: 'Check GitHub release attestations for archives (auto, true, false)'
     required: false

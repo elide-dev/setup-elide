@@ -2,6 +2,7 @@ import { describe, it, expect } from 'bun:test'
 import buildOptions, {
   normalizeArch,
   parseComponents,
+  parseCompression,
   parseVerification,
   normalizeChannel,
   normalizeOs,
@@ -147,6 +148,12 @@ describe('components and verification', () => {
     expect(parseComponents('  Python, python\r\nPYTHON\n')).toEqual(['python'])
     expect(parseComponents('')).toEqual([])
     expect(() => parseComponents('python, ruby')).toThrow('Unknown component')
+  })
+  it('validates compression preferences', () => {
+    expect(parseCompression('')).toBe('auto')
+    expect(parseCompression(' XZ ')).toBe('xz')
+    expect(parseCompression('gzip')).toBe('gzip')
+    expect(() => parseCompression('zstd')).toThrow('compression')
   })
   it('rejects ambiguous verification settings', () => {
     expect(parseVerification('')).toBe('auto')
