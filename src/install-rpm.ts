@@ -1,3 +1,4 @@
+import { withSpan } from './telemetry'
 import path from 'node:path'
 import * as core from '@actions/core'
 import * as exec from '@actions/exec'
@@ -13,7 +14,9 @@ export async function installViaRpm(
 ): Promise<ElideRelease> {
   const url = buildCdnAssetUrl(options, 'rpm')
   core.info(`Downloading Elide RPM from ${url}`)
-  const rpmPath = await toolCache.downloadTool(url.toString())
+  const rpmPath = await withSpan('download', () =>
+    toolCache.downloadTool(url.toString())
+  )
 
   // Try dnf first (modern RHEL/Fedora), fall back to rpm
   let useDnf = false

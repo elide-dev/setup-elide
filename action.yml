@@ -63,7 +63,7 @@ inputs:
     default: 'false'
 
   telemetry:
-    description: 'Enable anonymous error telemetry'
+    description: 'Enable privacy-filtered install telemetry on GitHub-hosted runners only'
     required: false
     default: 'true'
 
@@ -102,5 +102,3 @@ outputs:
 runs:
   using: node24
   main: dist/index.js
-  post: dist/post.js
-  post-if: always()

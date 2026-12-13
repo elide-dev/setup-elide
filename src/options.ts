@@ -109,7 +109,7 @@ export interface ElideSetupActionOptions {
   // Custom GitHub token to use, or the workflow's default token, if any.
   token?: string
 
-  // Whether to send anonymous error telemetry; defaults to `true`.
+  // Whether to send installation telemetry on GitHub-hosted runners; defaults to `true`.
   telemetry: boolean
 }
 

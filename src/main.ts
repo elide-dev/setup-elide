@@ -9,8 +9,7 @@ import {
   reportError,
   flushTelemetry,
   withSpan,
-  recordMetric,
-  logEvent
+  recordResult
 } from './telemetry'
 
 /**
@@ -187,192 +186,170 @@ export async function run(
       }
     )
 
-    // Init telemetry early so errors during install are captured
-    initTelemetry(effectiveOptions.telemetry, effectiveOptions)
-    logEvent('setup-elide.start', {
-      installer: effectiveOptions.installer,
-      version: effectiveOptions.version,
-      os: effectiveOptions.os,
-      arch: effectiveOptions.arch
-    })
+    initTelemetry(effectiveOptions.telemetry, effectiveOptions, startTime)
+    // --- Validate platform ---
+    const supportErr = notSupported(effectiveOptions)
+    if (supportErr) {
+      reportError(supportErr)
+      core.error(supportErr.message, { title: 'Platform Not Supported' })
+      core.setFailed(supportErr.message)
+      return
+    }
 
-    await withSpan('setup-elide', 'setup', async () => {
-      // --- Validate platform ---
-      const supportErr = notSupported(effectiveOptions)
-      if (supportErr) {
-        core.error(supportErr.message, { title: 'Platform Not Supported' })
-        core.setFailed(supportErr.message)
-        return
-      }
-
-      const {
-        components,
-        verify,
-        custom_url,
-        version: requested
-      } = effectiveOptions
+    const {
+      components,
+      verify,
+      custom_url,
+      version: requested
+    } = effectiveOptions
+    if (
+      (components.length || verify === 'true') &&
+      (effectiveOptions.installer !== 'archive' ||
+        custom_url ||
+        requested === 'local')
+    ) {
+      throw new Error(
+        'Components and required verification need an official archive install'
+      )
+    }
+    // A PATH binary has no evidence of its components or download provenance.
+    if (
+      !effectiveOptions.force &&
+      !custom_url &&
+      !components.length &&
+      verify !== 'true' &&
+      requested !== 'latest'
+    ) {
+      const existing: string | null = await resolveExistingBinary()
+      // Managed installs must go through channel and component selection.
       if (
-        (components.length || verify === 'true') &&
-        (effectiveOptions.installer !== 'archive' ||
-          custom_url ||
-          requested === 'local')
+        existing &&
+        (requested === 'local' ||
+          !existing.includes(`${sep}setup-elide-v1${sep}`))
       ) {
-        throw new Error(
-          'Components and required verification need an official archive install'
+        core.debug(
+          `Located existing Elide binary at: '${existing}'. Obtaining version...`
         )
-      }
-      // A PATH binary has no evidence of its components or download provenance.
-      if (
-        !effectiveOptions.force &&
-        !custom_url &&
-        !components.length &&
-        verify !== 'true' &&
-        requested !== 'latest'
-      ) {
-        const existing: string | null = await resolveExistingBinary()
-        // Managed installs must go through channel and component selection.
-        if (
-          existing &&
-          (requested === 'local' ||
-            !existing.includes(`${sep}setup-elide-v1${sep}`))
-        ) {
-          core.debug(
-            `Located existing Elide binary at: '${existing}'. Obtaining version...`
-          )
-          const version = await obtainVersion(existing)
+        const version = await obtainVersion(existing)
 
-          if (
-            versionMatchesTag(version, effectiveOptions.version) ||
-            effectiveOptions.version === 'local'
-          ) {
-            core.notice(`Existing Elide ${version} preserved at ${existing}`, {
-              title: 'Already Installed'
-            })
-            await reportSuccess(
-              effectiveOptions,
-              'none',
-              existing,
-              version,
-              true,
-              false,
-              Date.now() - startTime
-            )
-            logEvent('setup-elide.exit', { status: 'cached' })
-            return
-          }
+        if (
+          versionMatchesTag(version, effectiveOptions.version) ||
+          effectiveOptions.version === 'local'
+        ) {
+          core.notice(`Existing Elide ${version} preserved at ${existing}`, {
+            title: 'Already Installed'
+          })
+          await reportSuccess(
+            effectiveOptions,
+            'none',
+            existing,
+            version,
+            true,
+            false,
+            Date.now() - startTime
+          )
+          recordResult('none', true, false)
+          return
         }
       }
+    }
 
-      // --- Validate installer for platform ---
-      let installer: ElideSetupActionOptions['installer'] = custom_url
-        ? 'archive'
-        : effectiveOptions.installer
-      const validation = validateInstallerForPlatform(
-        installer,
-        effectiveOptions.os
+    // --- Validate installer for platform ---
+    let installer: ElideSetupActionOptions['installer'] = custom_url
+      ? 'archive'
+      : effectiveOptions.installer
+    const validation = validateInstallerForPlatform(
+      installer,
+      effectiveOptions.os
+    )
+    if (!validation.valid) {
+      core.warning(
+        `Installer '${installer}' is not supported on ${effectiveOptions.os}: ${validation.reason}. Falling back to 'archive'.`,
+        { title: 'Installer Fallback' }
       )
-      if (!validation.valid) {
-        core.warning(
-          `Installer '${installer}' is not supported on ${effectiveOptions.os}: ${validation.reason}. Falling back to 'archive'.`,
-          { title: 'Installer Fallback' }
-        )
-        installer = 'archive'
-      }
+      installer = 'archive'
+    }
 
-      // --- Install ---
-      const release: ElideRelease = await core.group(
-        `📦 Installing Elide via ${installer}`,
-        async () =>
-          withSpan(`install.${installer}`, 'install', async () => {
-            switch (installer) {
-              case 'archive':
-                return downloadRelease(effectiveOptions)
-              case 'shell':
-                return installViaShell(effectiveOptions)
-              case 'msi':
-                return installViaMsi(effectiveOptions)
-              case 'pkg':
-                return installViaPkg(effectiveOptions)
-              case 'apt':
-                return installViaApt(effectiveOptions)
-              case 'rpm':
-                return installViaRpm(effectiveOptions)
-            }
-          })
-      )
-      core.debug(`Release version: '${release.version.tag_name}'`)
+    // --- Install ---
+    const release: ElideRelease = await core.group(
+      `📦 Installing Elide via ${installer}`,
+      async () =>
+        withSpan(`install.${installer}`, async () => {
+          switch (installer) {
+            case 'archive':
+              return downloadRelease(effectiveOptions)
+            case 'shell':
+              return installViaShell(effectiveOptions)
+            case 'msi':
+              return installViaMsi(effectiveOptions)
+            case 'pkg':
+              return installViaPkg(effectiveOptions)
+            case 'apt':
+              return installViaApt(effectiveOptions)
+            case 'rpm':
+              return installViaRpm(effectiveOptions)
+          }
+        })
+    )
+    core.debug(`Release version: '${release.version.tag_name}'`)
 
-      // --- Post-install ---
-      const version: string = await core.group(
-        '✅ Verifying installation',
-        async () =>
-          withSpan('verify', 'verify', async () => {
-            if (process.env.RUNNER_DEBUG === '1')
-              await postInstall(release.elidePath)
-            const ver = await obtainVersion(release.elidePath)
+    // --- Post-install ---
+    const version: string = await core.group(
+      '✅ Verifying installation',
+      async () =>
+        withSpan('verify', async () => {
+          if (process.env.RUNNER_DEBUG === '1')
+            await postInstall(release.elidePath)
+          const ver = await obtainVersion(release.elidePath)
 
-            const isNightly = release.version.tag_name.startsWith('nightly-')
-            const isSymbolic = release.version.tag_name === 'latest'
-            if (
-              !isNightly &&
-              !isSymbolic &&
-              !versionMatchesTag(
-                ver,
-                release.version.tag_name.replace(/^v(?=\d)/, '')
-              )
-            ) {
-              core.warning(
-                `Elide version mismatch: expected '${release.version.tag_name}', but got '${ver}'`,
-                { title: 'Version Mismatch' }
-              )
-            }
+          const isNightly = release.version.tag_name.startsWith('nightly-')
+          const isSymbolic = release.version.tag_name === 'latest'
+          if (
+            !isNightly &&
+            !isSymbolic &&
+            !versionMatchesTag(
+              ver,
+              release.version.tag_name.replace(/^v(?=\d)/, '')
+            )
+          ) {
+            core.warning(
+              `Elide version mismatch: expected '${release.version.tag_name}', but got '${ver}'`,
+              { title: 'Version Mismatch' }
+            )
+          }
 
-            if (
-              effectiveOptions.export_path === 'elide-only' &&
-              process.platform !== 'win32'
-            ) {
-              // Keep the host compiler and package managers ahead of bundled shims.
-              const bin = await mkdtemp(
-                join(process.env.RUNNER_TEMP || tmpdir(), 'elide-bin-')
-              )
-              await symlink(resolve(release.elidePath), join(bin, 'elide'))
-              core.addPath(bin)
-            } else if (effectiveOptions.export_path) {
-              core.addPath(release.elideBin)
-            }
-            core.info(`elide --version → ${ver}`)
-            return ver
-          })
-      )
+          if (
+            effectiveOptions.export_path === 'elide-only' &&
+            process.platform !== 'win32'
+          ) {
+            // Keep the host compiler and package managers ahead of bundled shims.
+            const bin = await mkdtemp(
+              join(process.env.RUNNER_TEMP || tmpdir(), 'elide-bin-')
+            )
+            await symlink(resolve(release.elidePath), join(bin, 'elide'))
+            core.addPath(bin)
+          } else if (effectiveOptions.export_path) {
+            core.addPath(release.elideBin)
+          }
+          core.info(`elide --version → ${ver}`)
+          return ver
+        })
+    )
 
-      // --- Set outputs ---
-      const cached = release.cached ?? false
-      const elapsed = Date.now() - startTime
-      await reportSuccess(
-        effectiveOptions,
-        installer,
-        release.elidePath,
-        version,
-        cached,
-        !!release.verified,
-        elapsed
-      )
+    // --- Set outputs ---
+    const cached = release.cached ?? false
+    const elapsed = Date.now() - startTime
+    await reportSuccess(
+      effectiveOptions,
+      installer,
+      release.elidePath,
+      version,
+      cached,
+      !!release.verified,
+      elapsed
+    )
 
-      // Record install duration as a metric
-      recordMetric('setup_elide.duration_ms', elapsed, 'millisecond', {
-        installer,
-        os: effectiveOptions.os,
-        arch: effectiveOptions.arch,
-        cached: cached ? 'true' : 'false'
-      })
-
-      logEvent('setup-elide.exit', {
-        status: 'success',
-        installer,
-        version,
-        cached: cached ? 'true' : 'false'
-      })
-    })
+    recordResult(installer, cached, !!release.verified)
   } catch (cause) {
     const error = cause instanceof Error ? cause : new Error(String(cause))
     reportError(error)

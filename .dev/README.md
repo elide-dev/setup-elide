@@ -13,7 +13,7 @@ Local development helpers for the `setup-elide` action.
 
 ```bash
 bun install              # install dependencies
-bun run build            # format + bundle (dist/index.js + dist/post.js)
+bun run build            # format + bundle (dist/index.js)
 bun run test             # run all unit tests (sequenced batches)
 bun run test:ci          # same as test, but produces JUnit XML + merged lcov
 bun run test:docker      # build + test in Docker container
@@ -46,13 +46,13 @@ See the [main README](../README.md) for user-facing documentation. Key source fi
 | File | Role |
 |---|---|
 | `src/index.ts` | Entry point (calls `run()`) |
-| `src/post.ts` | Post-step entry point (flushes telemetry) |
+| `src/export.ts` | PostHog and OTLP/HTTP export |
 | `src/main.ts` | Orchestrator: option parsing, installer routing, outputs, summary |
 | `src/options.ts` | Option types, defaults, normalization, validation, input parsing |
 | `src/releases.ts` | CDN URL building, archive download/extract, tool cache, GitHub API |
 | `src/command.ts` | Elide CLI interaction (`elide info`, `elide --version`) |
 | `src/platform.ts` | Platform detection (`isDebianLike`, `isRpmBased`) |
-| `src/telemetry.ts` | Sentry init/report/flush with aggressive scrubbing |
+| `src/telemetry.ts` | GitHub-hosted runner policy, installation timings and OpenTelemetry spans |
 | `src/install-apt.ts` | apt installer |
 | `src/install-shell.ts` | bash/PowerShell install script runner |
 | `src/install-msi.ts` | Windows MSI installer |

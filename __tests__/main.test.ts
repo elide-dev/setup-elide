@@ -82,19 +82,17 @@ mock.module('../src/command', () => ({
   ElideCommand: { RUN: 'run', INFO: 'info' },
   ElideArgument: { VERSION: '--version' }
 }))
-const withSpanMock = jest.fn(
-  async (_name: string, _op: string, fn: () => Promise<any>) => fn()
+const withSpanMock = jest.fn(async (_name: string, fn: () => Promise<any>) =>
+  fn()
 )
-const recordMetricMock = jest.fn()
-const logEventMock = jest.fn()
+const recordResultMock = jest.fn()
 
 mock.module('../src/telemetry', () => ({
   initTelemetry: initTelemetryMock,
   reportError: reportErrorMock,
   flushTelemetry: flushTelemetryMock,
   withSpan: withSpanMock,
-  recordMetric: recordMetricMock,
-  logEvent: logEventMock
+  recordResult: recordResultMock
 }))
 
 const main = await import('../src/main')
@@ -201,8 +199,7 @@ describe('action', () => {
     reportErrorMock.mockClear()
     flushTelemetryMock.mockClear()
     withSpanMock.mockClear()
-    recordMetricMock.mockClear()
-    logEventMock.mockClear()
+    recordResultMock.mockClear()
     summaryMock.addHeading.mockClear()
     summaryMock.addDetails.mockClear()
     summaryMock.write.mockClear()
@@ -225,7 +222,7 @@ describe('action', () => {
     obtainVersionMock.mockResolvedValue('1.0.0')
     flushTelemetryMock.mockResolvedValue(undefined)
     withSpanMock.mockImplementation(
-      async (_name: string, _op: string, fn: () => Promise<any>) => fn()
+      async (_name: string, fn: () => Promise<any>) => fn()
     )
   })
 
@@ -238,7 +235,8 @@ describe('action', () => {
     expect(getInputMock).toHaveBeenCalledWith(OptionName.CHANNEL)
     expect(initTelemetryMock).toHaveBeenCalledWith(
       true,
-      expect.objectContaining({ channel: 'release' })
+      expect.objectContaining({ channel: 'release' }),
+      expect.any(Number)
     )
     expect(getInputMock).toHaveBeenCalledWith(OptionName.VERSION)
     expect(getInputMock).toHaveBeenCalledWith(OptionName.OS)
@@ -294,48 +292,20 @@ describe('action', () => {
     expect(setFailedMock).toHaveBeenCalled()
   })
 
-  it('should emit start and exit log events', async () => {
+  it('records the effective installer and cache and verification results', async () => {
     setupMocks()
     await main.run({ force: true, installer: 'shell' })
-    expect(logEventMock).toHaveBeenCalledWith(
-      'setup-elide.start',
-      expect.objectContaining({ installer: 'shell' })
-    )
-    expect(logEventMock).toHaveBeenCalledWith(
-      'setup-elide.exit',
-      expect.objectContaining({ status: 'success' })
-    )
-  })
-
-  it('should record install duration metric', async () => {
-    setupMocks()
-    await main.run({ force: true, installer: 'shell' })
-    expect(recordMetricMock).toHaveBeenCalledWith(
-      'setup_elide.duration_ms',
-      expect.any(Number),
-      'millisecond',
-      expect.objectContaining({ installer: 'shell' })
-    )
+    expect(recordResultMock).toHaveBeenCalledWith('shell', false, false)
   })
 
   it('should wrap install in tracing spans', async () => {
     setupMocks()
     await main.run({ force: true, installer: 'shell' })
     expect(withSpanMock).toHaveBeenCalledWith(
-      'setup-elide',
-      'setup',
-      expect.any(Function)
-    )
-    expect(withSpanMock).toHaveBeenCalledWith(
       'install.shell',
-      'install',
       expect.any(Function)
     )
-    expect(withSpanMock).toHaveBeenCalledWith(
-      'verify',
-      'verify',
-      expect.any(Function)
-    )
+    expect(withSpanMock).toHaveBeenCalledWith('verify', expect.any(Function))
   })
 
   it('should use grouped output', async () => {

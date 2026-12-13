@@ -119,7 +119,7 @@ Both paths check the signed release statement's repository, tag, and SHA-256 dig
 | `force` | `boolean` | `false` | Force installation even if Elide is already installed |
 | `export_path` | `true`, `false`, `elide-only` | `true` | Use `elide-only` on Unix to expose just `elide` without shadowing host tools like `cc`. Windows keeps the full bin directory when enabled. |
 | `no_cache` | `boolean` | `false` | Disable the GitHub Actions tool cache |
-| `telemetry` | `boolean` | `true` | Enable anonymous error telemetry ([details](#telemetry)) |
+| `telemetry` | `boolean` | `true` | Enable [installation telemetry](#telemetry) on GitHub-hosted runners |
 | `token` | `string` | `${{ github.token }}` | GitHub token for API requests |
 | `custom_url` | `string` | | Custom download URL (overrides all other download logic) |
 | `version_tag` | `string` | | Version tag to use with a custom download URL |
@@ -182,14 +182,32 @@ Cache hits trust the local runner. Only share the cache with trusted jobs. Set `
 
 ## Telemetry
 
-This action sends anonymous error telemetry to help the Elide team detect and fix issues at scale. **No secrets, tokens, environment variables, or personally identifiable information are ever transmitted.** Only the error message (scrubbed of sensitive values), stack trace, and action configuration (installer, os, arch, channel, version) are sent.
+On GitHub-hosted runners, `telemetry: 'true'` is the default. Self-hosted runners, unrecognized runners and local runs send nothing, including to custom collectors. Set `telemetry: 'false'` to disable both analytics and traces for this action.
 
-To opt out:
 ```yaml
 - uses: elide-dev/setup-elide@v4
   with:
-    telemetry: false
+    telemetry: 'false'
 ```
+
+The action sends one `setup-elide.install` event and a matching OpenTelemetry trace to Elide's PostHog project through `https://w.elide.events`. Each invocation has a random ID. Person profiles and GeoIP enrichment are disabled.
+
+- The event records the platform, installer, channel, compression preference, Python selection, verification and cache status, outcome, failure stage and error category. It excludes actor names, paths, custom URLs, raw error messages, stack traces and tokens.
+- Public organization repositories are identified by name when the GitHub event confirms their visibility and owner type. Other repository and owner names are hashed separately with SHA-256. These stable identifiers are pseudonymous and can be matched against known names.
+- Timings include end-to-end setup, installation, release resolution, downloads, hashing, attestation, extraction and version checks when performed. The installation time includes downloads. Parallel downloads have separate spans and the event reports the longest transfer. Total time excludes telemetry export.
+
+### Route traces to your own collector
+
+Configure an OTLP/HTTP endpoint to receive traces exclusively. The action skips the PostHog event and sends no data to Elide in this mode.
+
+```yaml
+- uses: elide-dev/setup-elide@v4
+  env:
+    OTEL_EXPORTER_OTLP_ENDPOINT: https://collector.example.org
+    OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}
+```
+
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is used as provided. It overrides `OTEL_EXPORTER_OTLP_ENDPOINT`, which gets a `/v1/traces` suffix. Trace-specific `HEADERS`, `PROTOCOL` and `TIMEOUT` settings also take precedence over their general equivalents. Use comma-separated `key=value` headers with percent-encoded values. Supported protocols are `http/protobuf` (default) and `http/json`. Export times out after 750 ms by default, capped at 2 seconds for custom collectors. Invalid endpoints and unsupported protocols disable export. `OTEL_SDK_DISABLED=true`, `OTEL_TRACES_EXPORTER=none` and `DO_NOT_TRACK=1` also disable telemetry.
 
 ## GitHub Integration
 

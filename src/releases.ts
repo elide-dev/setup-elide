@@ -1,3 +1,4 @@
+import { withSpan } from './telemetry'
 import * as core from '@actions/core'
 import { Octokit } from 'octokit'
 import * as toolCache from '@actions/tool-cache'
@@ -444,7 +445,9 @@ async function downloadLegacy(
     core.info(`Using cached copy of Elide at version ${version.tag_name}`)
   } else {
     const { url, archiveType } = await buildDownloadUrl(options, version)
-    const file = await toolCache.downloadTool(url.toString())
+    const file = await withSpan('download', () =>
+      toolCache.downloadTool(url.toString())
+    )
     home = await unpack(file, options.install_path, archiveType)
     if (cache) home = await toolCache.cacheDir(home, tool, key, options.arch)
   }
@@ -455,7 +458,7 @@ async function customRelease(
   options: ElideSetupActionOptions,
   url: string
 ): Promise<ElideRelease> {
-  const file = await toolCache.downloadTool(url)
+  const file = await withSpan('download', () => toolCache.downloadTool(url))
   const ext = new URL(url).pathname.split('.').pop() || 'tgz'
   const home = await unpack(file, options.install_path, ext)
   return installed(
@@ -490,21 +493,19 @@ export async function downloadRelease(
   let version: ElideVersionInfo = { tag_name: pin, userProvided: true }
 
   if (pin === 'latest') {
-    version = await resolveLatestVersion(options.token, options.channel)
+    version = await withSpan('resolve', () =>
+      resolveLatestVersion(options.token, options.channel)
+    )
   } else if (lookup) {
     const tag = semver && !pin.startsWith('v') ? `v${pin}` : pin
     const hit = cachedRelease(options, tag, options.verify !== 'false')
     if (hit) return hit
-    version = await resolveVersionByTag(
-      tag,
-      options.token,
-      options.verify !== 'false'
+    version = await withSpan('resolve', () =>
+      resolveVersionByTag(tag, options.token, options.verify !== 'false')
     )
     if (!version.assets && tag !== pin) {
-      version = await resolveVersionByTag(
-        pin,
-        options.token,
-        options.verify !== 'false'
+      version = await withSpan('resolve', () =>
+        resolveVersionByTag(pin, options.token, options.verify !== 'false')
       )
     }
     if (

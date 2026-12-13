@@ -1,174 +1,199 @@
-import * as Sentry from '@sentry/node'
-import type { Event } from '@sentry/node'
-import type { ElideSetupActionOptions } from './options'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import {
+  ROOT_CONTEXT,
+  SpanStatusCode,
+  trace,
+  type Span
+} from '@opentelemetry/api'
+import { resourceFromAttributes } from '@opentelemetry/resources'
+import { TracerProvider, type ReadableSpan } from '@opentelemetry/sdk-trace'
+import { destination, send, type Destination, type Properties } from './export'
+import type { ElideSetupActionOptions, InstallerMethod } from './options'
 
-// Public DSN — not a secret. Only allows sending events, not reading them.
-const SENTRY_DSN =
-  'https://b5a33745f4bf36a0f1e66dbcfceaa898@o4510814125228032.ingest.us.sentry.io/4511124523974656'
+type Stage =
+  | 'install'
+  | 'download'
+  | 'attestation'
+  | 'hash'
+  | 'extract'
+  | 'verify'
+  | 'resolve'
+const active = new AsyncLocalStorage<Span>()
 
-const ACTION_VERSION = '1.0.0'
-
-let telemetryEnabled = false
-
-// Environment variable patterns that could contain secrets.
-const SENSITIVE_PATTERNS = [
-  /token/i,
-  /secret/i,
-  /password/i,
-  /key/i,
-  /credential/i,
-  /auth/i,
-  /^GITHUB_/i,
-  /^AWS_/i,
-  /^AZURE_/i,
-  /^GCP_/i,
-  /^NPM_/i,
-  /^NODE_AUTH/i
-]
-
-/**
- * Scrub a string of any values that look like they came from sensitive env vars.
- * Replaces any known env var value found in the string with [REDACTED].
- */
-function scrubEnvVars(input: string): string {
-  let result = input
-  for (const [key, value] of Object.entries(process.env)) {
-    if (!value || value.length < 8) continue
-    if (SENSITIVE_PATTERNS.some(p => p.test(key))) {
-      result = result.replaceAll(value, '[REDACTED]')
-    }
-  }
-  return result
-}
-
-/**
- * Scrub an entire Sentry event of sensitive data.
- */
-function scrubEvent<T extends Event>(event: T): T {
-  delete event.server_name
-  delete event.extra
-  delete event.user
-  delete event.request
-  event.contexts = {}
-  event.breadcrumbs = []
-
-  if (event.exception?.values) {
-    for (const ex of event.exception.values) {
-      if (ex.value) {
-        ex.value = scrubEnvVars(ex.value)
+function repositoryInfo(): Properties {
+  const { GITHUB_REPOSITORY: repo, GITHUB_EVENT_PATH: path } = process.env
+  if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo)) return {}
+  const [owner] = repo.split('/')
+  // Only a matching public organization event permits readable names.
+  if (path) {
+    try {
+      const data = JSON.parse(readFileSync(path, 'utf8')).repository
+      if (
+        data?.full_name === repo &&
+        data.private === false &&
+        data.visibility === 'public' &&
+        data.owner?.type === 'Organization'
+      ) {
+        return { github_org: owner, github_repository: repo }
       }
+    } catch {
+      /* No usable event, keep names private. */
     }
   }
-
-  if (event.message) {
-    event.message = scrubEnvVars(event.message)
-  }
-
-  return event
+  const hash = (value: string) =>
+    createHash('sha256')
+      .update('setup-elide:' + value.toLowerCase())
+      .digest('hex')
+  return { github_owner_hash: hash(owner), github_repository_hash: hash(repo) }
 }
 
-/**
- * Initialize Sentry telemetry with aggressive scrubbing.
- * Enables error reporting, tracing, and metrics.
- * No environment data, no PII, no secrets — only the error/span and action config tags.
- */
-export function initTelemetry(
-  enabled: boolean,
-  options: ElideSetupActionOptions
-): void {
-  telemetryEnabled = enabled
-  if (!enabled) return
-
-  Sentry.init({
-    dsn: SENTRY_DSN,
-    defaultIntegrations: false,
-    environment: options.channel,
-    release: `setup-elide@${ACTION_VERSION}`,
-    // The transaction scrubber only runs when Sentry assembles the full trace.
-    traceLifecycle: 'static',
-    tracesSampleRate: 1.0,
-    beforeSend(event) {
-      return scrubEvent(event)
-    },
-    beforeSendTransaction(event) {
-      return scrubEvent(event)
-    }
+function start(
+  options: ElideSetupActionOptions,
+  target: Destination,
+  started: number
+) {
+  const spans: ReadableSpan[] = []
+  // An isolated provider with no process, host, environment or request detectors.
+  const provider = new TracerProvider({
+    resource: resourceFromAttributes({ 'service.name': 'setup-elide' }),
+    spanProcessors: [
+      {
+        onStart() {},
+        onEnd(span) {
+          spans.push(span)
+        },
+        async forceFlush() {},
+        async shutdown() {}
+      }
+    ]
   })
-
-  Sentry.setTags({
-    installer: options.installer,
+  const tracer = provider.getTracer('setup-elide')
+  const root = tracer.startSpan(
+    'setup-elide',
+    { startTime: started },
+    ROOT_CONTEXT
+  )
+  const properties: Properties = {
+    ...repositoryInfo(),
     os: options.os,
     arch: options.arch,
+    installer: options.installer,
     channel: options.channel,
-    version: options.version,
-    action_version: ACTION_VERSION
-  })
+    verify: options.verify,
+    compression: options.compression,
+    python: options.components.includes('python'),
+    status: 'success',
+    cached: false,
+    verified: false
+  }
+  return { target, properties, spans, provider, tracer, root, started }
 }
 
-/**
- * Report an error to Sentry with optional additional tags.
- */
-export function reportError(
-  err: Error,
-  context?: Record<string, string>
-): void {
-  if (!telemetryEnabled) return
+let current: ReturnType<typeof start> | undefined
 
-  Sentry.withScope(scope => {
-    if (context) {
-      for (const [k, v] of Object.entries(context)) {
-        scope.setTag(k, v)
-      }
-    }
-    Sentry.captureException(err)
-  })
+export function initTelemetry(
+  enabled: boolean,
+  options: ElideSetupActionOptions,
+  started = Date.now()
+) {
+  current = undefined
+  const env = process.env
+  if (
+    !enabled ||
+    env.GITHUB_ACTIONS !== 'true' ||
+    env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
+    env.OTEL_SDK_DISABLED?.toLowerCase() === 'true' ||
+    env.OTEL_TRACES_EXPORTER === 'none' ||
+    env.DO_NOT_TRACK === '1'
+  )
+    return
+  try {
+    const target = destination()
+    if (target) current = start(options, target, started)
+  } catch {
+    /* Never fall back to another recipient. */
+  }
 }
 
-/**
- * Run an async function inside a Sentry tracing span.
- * If telemetry is disabled, runs the function directly.
- */
+export function recordResult(
+  installer: InstallerMethod | 'none',
+  cached: boolean,
+  verified: boolean
+) {
+  if (current)
+    Object.assign(current.properties, { installer, cached, verified })
+}
+
+// Classify locally. Never include a raw error, stack trace or response body.
+function errorType(err: NodeJS.ErrnoException) {
+  const code = err.code
+  if (
+    code &&
+    /^(ENOSPC|EACCES|ENOENT|ETIMEDOUT|ECONNRESET|ENOTFOUND)$/.test(code)
+  )
+    return code
+  if (/attestation|digest|signature|verify/i.test(err.message))
+    return 'verification'
+  if (/rate limit/i.test(err.message)) return 'rate_limit'
+  if (/download|fetch|network/i.test(err.message)) return 'network'
+  return 'install'
+}
+
+export function reportError(err: Error) {
+  if (!current) return
+  const category = errorType(err)
+  Object.assign(current.properties, { status: 'error', error_type: category })
+  current.root.setStatus({ code: SpanStatusCode.ERROR })
+}
+
 export async function withSpan<T>(
-  name: string,
-  op: string,
+  name:
+    | Stage
+    | `install.${InstallerMethod}`
+    | 'download.python'
+    | 'download.runtime',
   fn: () => Promise<T>
 ): Promise<T> {
-  if (!telemetryEnabled) return fn()
-
-  return Sentry.startSpan(
-    { name, op, attributes: { 'sentry.origin': 'manual' } },
-    async () => fn()
-  )
+  const state = current
+  if (!state) return fn()
+  const stage = name.split('.', 1)[0]
+  const parent = trace.setSpan(ROOT_CONTEXT, active.getStore() ?? state.root)
+  const span = state.tracer.startSpan(name, {}, parent)
+  const start = performance.now()
+  try {
+    return await active.run(span, fn)
+  } catch (error) {
+    span.setStatus({ code: SpanStatusCode.ERROR })
+    state.properties.failed_stage ??= stage
+    throw error
+  } finally {
+    span.end()
+    const key = stage + '_ms'
+    const elapsed = Math.round(performance.now() - start)
+    // Parallel runtime and overlay transfers overlap. Report the longest transfer.
+    const previous = Number(state.properties[key] ?? 0)
+    state.properties[key] =
+      stage === 'download' ? Math.max(previous, elapsed) : previous + elapsed
+  }
 }
 
-/**
- * Record a metric gauge value (e.g., install duration).
- */
-export function recordMetric(
-  name: string,
-  value: number,
-  unit: string,
-  tags?: Record<string, string>
-): void {
-  if (!telemetryEnabled) return
-  Sentry.metrics.gauge(name, value, { unit, attributes: tags })
-}
-
-/**
- * Log an informational event to Sentry.
- */
-export function logEvent(message: string, data?: Record<string, string>): void {
-  if (!telemetryEnabled) return
-  Sentry.captureMessage(message, {
-    level: 'info',
-    tags: data
-  })
-}
-
-/**
- * Flush pending Sentry events. Call before process exit.
- */
-export async function flushTelemetry(): Promise<void> {
-  if (!telemetryEnabled) return
-  await Sentry.flush(2000)
+export async function flushTelemetry() {
+  const state = current
+  current = undefined
+  if (!state) return
+  try {
+    const { properties, root, spans, target } = state
+    properties.duration_ms = Date.now() - state.started
+    root.setAttributes(properties)
+    root.end()
+    await state.provider.shutdown()
+    await send(target, spans, {
+      ...properties,
+      trace_id: root.spanContext().traceId
+    })
+  } catch {
+    /* Export errors cannot fail a setup or pollute its log. */
+  }
 }

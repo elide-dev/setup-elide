@@ -1,3 +1,4 @@
+import { withSpan } from './telemetry'
 import path from 'node:path'
 import * as core from '@actions/core'
 import * as exec from '@actions/exec'
@@ -13,7 +14,9 @@ export async function installViaPkg(
 ): Promise<ElideRelease> {
   const url = buildCdnAssetUrl(options, 'pkg')
   core.info(`Downloading Elide PKG from ${url}`)
-  const pkgPath = await toolCache.downloadTool(url.toString())
+  const pkgPath = await withSpan('download', () =>
+    toolCache.downloadTool(url.toString())
+  )
 
   core.info('Installing Elide via PKG')
   await exec.exec('sudo', ['installer', '-pkg', pkgPath, '-target', '/'])

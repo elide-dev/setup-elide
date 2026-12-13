@@ -1,3 +1,4 @@
+import { withSpan } from './telemetry'
 import path from 'node:path'
 import * as core from '@actions/core'
 import * as exec from '@actions/exec'
@@ -13,7 +14,9 @@ export async function installViaMsi(
 ): Promise<ElideRelease> {
   const url = buildCdnAssetUrl(options, 'msi')
   core.info(`Downloading Elide MSI from ${url}`)
-  const msiPath = await toolCache.downloadTool(url.toString())
+  const msiPath = await withSpan('download', () =>
+    toolCache.downloadTool(url.toString())
+  )
 
   core.info('Installing Elide via MSI')
   const installDir = options.install_path || 'C:\\Elide'

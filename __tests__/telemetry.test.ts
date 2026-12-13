@@ -1,253 +1,309 @@
-import { describe, it, expect, beforeEach, jest, mock } from 'bun:test'
-
-const initMock = jest.fn()
-const setTagsMock = jest.fn()
-const captureExceptionMock = jest.fn()
-const captureMessageMock = jest.fn()
-const withScopeMock = jest.fn((cb: (scope: any) => void) => {
-  cb({ setTag: jest.fn() })
-})
-const startSpanMock = jest.fn((_opts: any, fn: () => Promise<any>) => fn())
-const metricsGaugeMock = jest.fn()
-const flushMock = jest.fn().mockResolvedValue(true)
-
-mock.module('@sentry/node', () => ({
-  init: initMock,
-  setTags: setTagsMock,
-  captureException: captureExceptionMock,
-  captureMessage: captureMessageMock,
-  withScope: withScopeMock,
-  startSpan: startSpanMock,
-  metrics: { gauge: metricsGaugeMock },
-  flush: flushMock
-}))
-
-const {
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import buildOptions from '../src/options'
+import {
   initTelemetry,
-  reportError,
-  flushTelemetry,
   withSpan,
-  recordMetric,
-  logEvent
-} = await import('../src/telemetry')
-const { default: buildOptions } = await import('../src/options')
+  recordResult,
+  reportError,
+  flushTelemetry
+} from '../src/telemetry'
 
-describe('telemetry', () => {
-  beforeEach(() => {
-    initMock.mockClear()
-    setTagsMock.mockClear()
-    captureExceptionMock.mockClear()
-    captureMessageMock.mockClear()
-    withScopeMock.mockClear()
-    startSpanMock.mockClear()
-    metricsGaugeMock.mockClear()
-    flushMock.mockClear()
-  })
-
-  it('should not initialize Sentry when disabled', () => {
-    const options = buildOptions({})
-    initTelemetry(false, options)
-    expect(initMock).not.toHaveBeenCalled()
-  })
-
-  it('should initialize Sentry when enabled', () => {
-    const options = buildOptions({ channel: 'nightly', os: 'linux' })
-    initTelemetry(true, options)
-    expect(initMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        defaultIntegrations: false,
-        environment: 'nightly',
-        traceLifecycle: 'static',
-        beforeSendTransaction: expect.any(Function),
-        tracesSampleRate: 1.0
-      })
+const original = { ...process.env }
+const originalFetch = globalThis.fetch
+const calls: { url: string; headers: Headers; body: Buffer }[] = []
+const opts = buildOptions({
+  version: 'private-version',
+  components: ['python'],
+  token: 'secret-token',
+  custom_url: 'https://secret.local/archive'
+})
+const prefix = 'OTEL_EXPORTER_OTLP_'
+let dir: string
+function reset() {
+  for (const key of Object.keys(process.env)) {
+    if (
+      key.startsWith('OTEL_') ||
+      [
+        'GITHUB_EVENT_PATH',
+        'DO_NOT_TRACK',
+        'RUNNER_ENVIRONMENT',
+        'GITHUB_ACTIONS',
+        'GITHUB_REPOSITORY'
+      ].includes(key)
     )
+      delete process.env[key]
+  }
+}
+beforeEach(() => {
+  reset()
+  dir = mkdtempSync(join(tmpdir(), 'setup-elide-telemetry-'))
+  Object.assign(process.env, {
+    GITHUB_ACTIONS: 'true',
+    RUNNER_ENVIRONMENT: 'github-hosted',
+    GITHUB_REPOSITORY: 'private-owner/private-repo',
+    GITHUB_EVENT_PATH: join(dir, 'event.json'),
+    OTEL_RESOURCE_ATTRIBUTES: 'private.attribute=secret-token'
   })
-
-  it('should set action config tags on init', () => {
-    const options = buildOptions({
-      installer: 'shell',
-      os: 'darwin',
-      arch: 'aarch64',
-      channel: 'release',
-      version: '1.0.0'
+  calls.length = 0
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    calls.push({
+      url,
+      headers: new Headers(init.headers),
+      body: Buffer.from(init.body as Uint8Array)
     })
-    initTelemetry(true, options)
-    expect(setTagsMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        installer: 'shell',
-        os: 'darwin',
-        arch: 'aarch64',
-        channel: 'release',
-        version: '1.0.0'
-      })
-    )
-  })
+    return Response.json({ results: {} })
+  }) as typeof fetch
+})
+afterEach(async () => {
+  await flushTelemetry()
+  globalThis.fetch = originalFetch
+  reset()
+  Object.assign(process.env, original)
+  rmSync(dir, { recursive: true, force: true })
+})
 
-  it('should strip sensitive data in beforeSend', () => {
-    const options = buildOptions({})
-    initTelemetry(true, options)
+function posthogEvent() {
+  const capture = calls.find(c => c.url.endsWith('/i/v1/analytics/events'))!
+  return JSON.parse(capture.body.toString()).batch[0]
+}
 
-    const beforeSend = initMock.mock.calls[0][0].beforeSend
-    const event = {
-      message: 'test error',
-      server_name: 'runner-abc123',
-      extra: { SECRET_KEY: 'leaked' },
-      user: { id: 'user123' },
-      request: { url: 'https://internal' },
-      contexts: { os: { name: 'Linux' } }
-    }
-
-    const scrubbed = beforeSend(event)
-    expect(scrubbed.message).toBe('test error')
-    expect(scrubbed.server_name).toBeUndefined()
-    expect(scrubbed.extra).toBeUndefined()
-    expect(scrubbed.user).toBeUndefined()
-    expect(scrubbed.request).toBeUndefined()
-    expect(scrubbed.contexts).toEqual({})
-  })
-
-  it('should strip sensitive data in beforeSendTransaction', () => {
-    const options = buildOptions({})
-    initTelemetry(true, options)
-
-    const beforeSendTransaction =
-      initMock.mock.calls[0][0].beforeSendTransaction
-    const event = {
-      server_name: 'runner-abc',
-      extra: { leak: true },
-      contexts: { something: {} }
-    }
-
-    const scrubbed = beforeSendTransaction(event)
-    expect(scrubbed.server_name).toBeUndefined()
-    expect(scrubbed.extra).toBeUndefined()
-    expect(scrubbed.contexts).toEqual({})
-  })
-
-  it('should scrub exception values of env var secrets', () => {
-    const originalToken = process.env.GITHUB_TOKEN
-    process.env.GITHUB_TOKEN = 'ghp_superSecretTokenValue123'
-    try {
-      const options = buildOptions({})
-      initTelemetry(true, options)
-
-      const beforeSend = initMock.mock.calls[0][0].beforeSend
-      const event = {
-        exception: {
-          values: [
-            { value: 'Failed to fetch ghp_superSecretTokenValue123' },
-            { value: 'another error' }
-          ]
-        },
-        message: 'Error with ghp_superSecretTokenValue123 in message'
+describe('runner policy', () => {
+  for (const runner of ['self-hosted', 'unknown', '']) {
+    it(
+      'stays silent on ' +
+        (runner || 'unidentified runners') +
+        ' with and without an endpoint',
+      async () => {
+        process.env.RUNNER_ENVIRONMENT = runner
+        for (const custom of [false, true]) {
+          if (custom)
+            process.env.OTEL_EXPORTER_OTLP_ENDPOINT =
+              'https://collector.example'
+          initTelemetry(true, opts)
+          expect(await withSpan('install.archive', async () => 42)).toBe(42)
+          recordResult('archive', false, true)
+          reportError(new Error('boom'))
+          await flushTelemetry()
+        }
+        expect(calls).toHaveLength(0)
       }
+    )
+  }
+  it('respects opt-outs before initializing either exporter', async () => {
+    initTelemetry(false, opts)
+    await flushTelemetry()
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'https://collector.example'
+    initTelemetry(false, opts)
+    await flushTelemetry()
+    process.env.OTEL_SDK_DISABLED = 'true'
+    initTelemetry(true, opts)
+    await flushTelemetry()
+    delete process.env.OTEL_SDK_DISABLED
+    process.env.DO_NOT_TRACK = '1'
+    initTelemetry(true, opts)
+    await flushTelemetry()
+    expect(calls).toHaveLength(0)
+  })
+})
 
-      const scrubbed = beforeSend(event)
-      expect(scrubbed.exception.values[0].value).toBe(
-        'Failed to fetch [REDACTED]'
+describe('PostHog and OpenTelemetry', () => {
+  it('sends one personless event and one trace with step and total timings', async () => {
+    initTelemetry(true, opts, Date.now() - 120)
+    await withSpan('install.archive', async () => {
+      await Promise.all([
+        withSpan('download', async () => 1),
+        withSpan('download', async () => 2)
+      ])
+      await withSpan('extract', async () => true)
+    })
+    await withSpan('verify', async () => true)
+    recordResult('archive', false, true)
+    await flushTelemetry()
+    await flushTelemetry()
+    expect(calls).toHaveLength(2)
+    for (const call of calls) {
+      expect(new URL(call.url).origin).toBe('https://w.elide.events')
+      expect(call.body.toString()).not.toMatch(
+        /private-|secret-token|secret\.local|private\.attribute/
       )
-      expect(scrubbed.exception.values[1].value).toBe('another error')
-      expect(scrubbed.message).toBe('Error with [REDACTED] in message')
-    } finally {
-      if (originalToken) {
-        process.env.GITHUB_TOKEN = originalToken
-      } else {
-        delete process.env.GITHUB_TOKEN
-      }
+    }
+    const event = posthogEvent()
+    expect(event.event).toBe('setup-elide.install')
+    expect(event.options.process_person_profile).toBe(false)
+    expect(event.properties).toMatchObject({
+      $geoip_disable: true,
+      status: 'success',
+      installer: 'archive',
+      verified: true,
+      cached: false,
+      python: true,
+      install_ms: expect.any(Number),
+      download_ms: expect.any(Number),
+      extract_ms: expect.any(Number),
+      verify_ms: expect.any(Number),
+      github_owner_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      github_repository_hash: expect.stringMatching(/^[a-f0-9]{64}$/)
+    })
+    expect(event.properties.duration_ms).toBeGreaterThanOrEqual(120)
+    const otlp = calls.find(c => c.url.endsWith('/i/v1/traces'))!
+    expect(otlp.headers.get('authorization')?.startsWith('Bearer phc_')).toBe(
+      true
+    )
+    expect(otlp.headers.get('content-type')).toBe('application/x-protobuf')
+    expect(
+      otlp.body.includes(Buffer.from(event.properties.trace_id, 'hex'))
+    ).toBe(true)
+  })
+  it('names only confirmed public organization repositories', async () => {
+    const repository = {
+      full_name: 'demo/tools',
+      owner: { type: 'Organization' },
+      private: false,
+      visibility: 'public'
+    }
+    process.env.GITHUB_REPOSITORY = repository.full_name
+    for (const visible of [false, true]) {
+      calls.length = 0
+      writeFileSync(
+        process.env.GITHUB_EVENT_PATH!,
+        JSON.stringify({ repository: { ...repository, private: !visible } })
+      )
+      initTelemetry(true, opts)
+      recordResult('none', true, false)
+      await flushTelemetry()
+      const props = posthogEvent().properties
+      expect(props.github_repository).toBe(visible ? 'demo/tools' : undefined)
+      expect(props.github_org).toBe(visible ? 'demo' : undefined)
+      expect(props.cached).toBe(true)
     }
   })
-
-  it('should report errors via captureException', () => {
-    const options = buildOptions({})
-    initTelemetry(true, options)
-    reportError(new Error('install failed'))
-    expect(withScopeMock).toHaveBeenCalled()
-  })
-
-  it('should report errors with context tags', () => {
-    const options = buildOptions({})
-    initTelemetry(true, options)
-
-    const setTagMock = jest.fn()
-    withScopeMock.mockImplementation((cb: (scope: any) => void) => {
-      cb({ setTag: setTagMock })
+  it('records errors without messages, stacks or unrecognized error codes', async () => {
+    const err = Object.assign(new Error('invalid digest secret-token'), {
+      code: 'private-id'
     })
-
-    reportError(new Error('fail'), { phase: 'download' })
-    expect(setTagMock).toHaveBeenCalledWith('phase', 'download')
+    initTelemetry(true, opts)
+    await expect(
+      withSpan('hash', async () => {
+        throw err
+      })
+    ).rejects.toBe(err)
+    reportError(err)
+    await flushTelemetry()
+    expect(posthogEvent().properties).toMatchObject({
+      status: 'error',
+      failed_stage: 'hash',
+      error_type: 'verification'
+    })
+    for (const { body } of calls)
+      expect(body.toString()).not.toMatch(
+        /invalid digest|secret-token|private-id|telemetry.test/
+      )
   })
-
-  it('should not report errors when disabled', () => {
-    initTelemetry(false, buildOptions({}))
-    reportError(new Error('should not send'))
-    expect(withScopeMock).not.toHaveBeenCalled()
-  })
-
-  // --- Tracing ---
-
-  it('withSpan should call Sentry.startSpan when enabled', async () => {
-    initTelemetry(true, buildOptions({}))
-    const result = await withSpan('test-op', 'test', async () => 42)
-    expect(result).toBe(42)
-    expect(startSpanMock).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'test-op', op: 'test' }),
-      expect.any(Function)
+  it('sends a single nested OTLP trace to the enterprise collector without PostHog', async () => {
+    process.env.OTEL_EXPORTER_OTLP_ENDPOINT =
+      'https://collector.example/custom/'
+    process.env.OTEL_EXPORTER_OTLP_PROTOCOL = 'http/json'
+    process.env.OTEL_EXPORTER_OTLP_HEADERS =
+      'authorization=Bearer%20enterprise,tenant=team%3D1'
+    initTelemetry(true, opts)
+    await withSpan('install.archive', async () =>
+      withSpan('download', async () => true)
     )
-  })
-
-  it('withSpan should run function directly when disabled', async () => {
-    initTelemetry(false, buildOptions({}))
-    const result = await withSpan('test-op', 'test', async () => 99)
-    expect(result).toBe(99)
-    expect(startSpanMock).not.toHaveBeenCalled()
-  })
-
-  // --- Metrics ---
-
-  it('recordMetric should call metrics.gauge when enabled', () => {
-    initTelemetry(true, buildOptions({}))
-    recordMetric('install_duration', 1500, 'millisecond', { os: 'linux' })
-    expect(metricsGaugeMock).toHaveBeenCalledWith('install_duration', 1500, {
-      unit: 'millisecond',
-      attributes: { os: 'linux' }
-    })
-  })
-
-  it('recordMetric should no-op when disabled', () => {
-    initTelemetry(false, buildOptions({}))
-    recordMetric('install_duration', 1500, 'millisecond')
-    expect(metricsGaugeMock).not.toHaveBeenCalled()
-  })
-
-  // --- Logging ---
-
-  it('logEvent should call captureMessage when enabled', () => {
-    initTelemetry(true, buildOptions({}))
-    logEvent('setup-elide.start', { installer: 'shell' })
-    expect(captureMessageMock).toHaveBeenCalledWith('setup-elide.start', {
-      level: 'info',
-      tags: { installer: 'shell' }
-    })
-  })
-
-  it('logEvent should no-op when disabled', () => {
-    initTelemetry(false, buildOptions({}))
-    logEvent('setup-elide.start')
-    expect(captureMessageMock).not.toHaveBeenCalled()
-  })
-
-  // --- Flush ---
-
-  it('should flush pending events', async () => {
-    initTelemetry(true, buildOptions({}))
+    reportError(Object.assign(new Error('private-message'), { code: 'ENOSPC' }))
     await flushTelemetry()
-    expect(flushMock).toHaveBeenCalledWith(2000)
+    expect(calls).toHaveLength(1)
+    const [{ url, headers, body }] = calls
+    expect(url).toBe('https://collector.example/custom/v1/traces')
+    expect(headers.get('authorization')).toBe('Bearer enterprise')
+    expect(headers.get('tenant')).toBe('team=1')
+    expect(headers.get('content-type')).toBe('application/json')
+    expect(body.toString()).not.toMatch(
+      /private-message|enterprise|phc_|secret-token|private\.attribute/
+    )
+    const spans = JSON.parse(body.toString()).resourceSpans[0].scopeSpans[0]
+      .spans
+    const [download, install, root] = spans
+    expect(download.parentSpanId).toBe(install.spanId)
+    expect(install.parentSpanId).toBe(root.spanId)
+    expect(root.status.code).toBe(2)
+    expect(body.toString()).toContain('ENOSPC')
   })
-
-  it('should not flush when disabled', async () => {
-    initTelemetry(false, buildOptions({}))
+  it('respects per-signal URL, headers, timeout and protocol precedence', async () => {
+    Object.assign(process.env, {
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: 'http://localhost:4318/intake',
+      OTEL_EXPORTER_OTLP_ENDPOINT: 'https://other.example',
+      OTEL_EXPORTER_OTLP_HEADERS: 'authorization=other',
+      OTEL_EXPORTER_OTLP_TRACES_HEADERS: 'tenant=one',
+      OTEL_EXPORTER_OTLP_PROTOCOL: 'grpc',
+      OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: 'http/protobuf',
+      OTEL_EXPORTER_OTLP_TRACES_TIMEOUT: '100'
+    })
+    initTelemetry(true, opts)
     await flushTelemetry()
-    expect(flushMock).not.toHaveBeenCalled()
+    expect(calls).toHaveLength(1)
+    expect(calls[0].url).toBe('http://localhost:4318/intake')
+    expect(calls[0].headers.get('tenant')).toBe('one')
+    expect(calls[0].headers.has('authorization')).toBe(false)
+  })
+  it('never reroutes malformed or unsupported collector settings to Elide', async () => {
+    for (const values of [
+      { ENDPOINT: 'oops' },
+      { ENDPOINT: 'file:///tmp/foo' },
+      { ENDPOINT: 'https://user:pass@collector.example' },
+      { HEADERS: 'authorization=secret' },
+      { ENDPOINT: 'https://example.org', PROTOCOL: 'grpc' },
+      { ENDPOINT: 'https://example.org', TIMEOUT: 'invalid' },
+      { ENDPOINT: 'https://example.org', HEADERS: 'invalid' }
+    ]) {
+      for (const [key, value] of Object.entries(values))
+        process.env[prefix + key] = value
+      initTelemetry(true, opts)
+      await flushTelemetry()
+      for (const key of Object.keys(values)) delete process.env[prefix + key]
+    }
+    expect(calls).toHaveLength(0)
+  })
+  for (const [message, category] of [
+    ['network secret-token', 'network'],
+    ['secret-token', 'install']
+  ]) {
+    it(
+      'reports the ' + category + ' category without error details',
+      async () => {
+        initTelemetry(true, opts)
+        reportError(new Error(message))
+        await flushTelemetry()
+        expect(posthogEvent().properties.error_type).toBe(category)
+        expect(JSON.stringify(posthogEvent())).not.toContain('secret-token')
+      }
+    )
+  }
+  it('contains a synchronous transport failure', async () => {
+    globalThis.fetch = (() => {
+      throw new Error('broken client')
+    }) as typeof fetch
+    initTelemetry(true, opts)
+    await flushTelemetry()
+    expect(calls).toHaveLength(0)
+  })
+  it('keeps exporter failure out of the log and exit status', async () => {
+    const error = spyOn(console, 'error').mockImplementation(() => {})
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      globalThis.fetch = (async () => {
+        throw new Error('offline')
+      }) as typeof fetch
+      initTelemetry(true, opts)
+      reportError(new Error('rate limit'))
+      await flushTelemetry()
+      expect(error).not.toHaveBeenCalled()
+      expect(warn).not.toHaveBeenCalled()
+    } finally {
+      error.mockRestore()
+      warn.mockRestore()
+    }
   })
 })

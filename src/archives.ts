@@ -1,3 +1,4 @@
+import { withSpan } from './telemetry'
 import * as core from '@actions/core'
 import * as toolCache from '@actions/tool-cache'
 import { which } from '@actions/io'
@@ -45,14 +46,17 @@ export function selectArchives(
 }
 
 export async function unpack(file: string, dest: string, ext: string) {
-  if (ext === 'zip') return toolCache.extractZip(file, dest)
-  if (process.platform === 'linux') return extractTar(file, dest, ext === 'txz')
-  // macOS ships BSD tar with native compression support.
-  return toolCache.extractTar(file, dest, [
-    ext === 'txz' ? 'xJ' : 'xz',
-    '--strip-components=1',
-    '--no-same-owner'
-  ])
+  return withSpan('extract', async () => {
+    if (ext === 'zip') return toolCache.extractZip(file, dest)
+    if (process.platform === 'linux')
+      return extractTar(file, dest, ext === 'txz')
+    // macOS ships BSD tar with native compression support.
+    return toolCache.extractTar(file, dest, [
+      ext === 'txz' ? 'xJ' : 'xz',
+      '--strip-components=1',
+      '--no-same-owner'
+    ])
+  })
 }
 
 function cachePath(options: Options, tag: string, verified: boolean) {
@@ -122,19 +126,23 @@ async function downloadArchives(
   dir: string
 ) {
   const downloads = archives.map(async archive => {
-    const file = await toolCache.downloadTool(
-      archive.url,
-      join(dir, archive.name)
+    const step = archive.name.startsWith('elide.python.')
+      ? 'download.python'
+      : 'download.runtime'
+    const file = await withSpan(step, () =>
+      toolCache.downloadTool(archive.url, join(dir, archive.name))
     )
     return {
       file,
       name: archive.name,
-      digest: verified ? await sha256(file) : ''
+      digest: verified ? await withSpan('hash', () => sha256(file)) : ''
     }
   })
   // Wait for all writes before cleaning up, even if a transfer or verification fails.
   const results = await Promise.allSettled([
-    verified ? verifyRelease(tag, options.token) : undefined,
+    verified
+      ? withSpan('attestation', () => verifyRelease(tag, options.token))
+      : undefined,
     ...downloads
   ] as const)
   const [attestation, ...files] = results

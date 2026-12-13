@@ -100,7 +100,7 @@ jobs:
         id: install
         uses: ./
         with:
-          version: '1.7.0-rc.1'
+          version: '1.6.4'
           verify: 'true'
           export_path: elide-only
           telemetry: false
@@ -109,7 +109,7 @@ jobs:
           test "${{ steps.install.outputs.verified }}" = true
           test "${{ steps.install.outputs.cached }}" = false
           test "$(ls -A "$(dirname "$(command -v elide)")")" = elide
-          elide --version | grep -F '1.7.0-rc.1'
+          elide --version | grep -F '1.6.4'
 
   test-action:
     name: "Test: ${{ matrix.name }}"
@@ -126,12 +126,12 @@ jobs:
             runner: ubuntu-latest
             installer: archive
             compression: xz
-            version: '1.7.0-rc.1'
+            version: '1.6.4'
           - name: linux-amd64 (verified Python)
             runner: ubuntu-latest
             installer: archive
             components: python
-            version: '1.7.0-rc.1'
+            version: '1.6.4'
             verify: 'true'
           - name: linux-amd64 (shell)
             runner: ubuntu-latest

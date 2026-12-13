@@ -1,3 +1,4 @@
+import { withSpan } from './telemetry'
 import path from 'node:path'
 import * as core from '@actions/core'
 import * as exec from '@actions/exec'
@@ -35,7 +36,9 @@ async function installViaBash(
   options: ElideSetupActionOptions
 ): Promise<ElideRelease> {
   core.info('Downloading Elide install script (bash)')
-  const scriptPath = await toolCache.downloadTool(bashScriptUrl)
+  const scriptPath = await withSpan('download', () =>
+    toolCache.downloadTool(bashScriptUrl)
+  )
 
   const scriptArgs = [scriptPath, '--gha', '--channel', options.channel]
   if (
@@ -82,7 +85,9 @@ async function installViaPowerShell(
   options: ElideSetupActionOptions
 ): Promise<ElideRelease> {
   core.info('Downloading Elide install script (PowerShell)')
-  const scriptPath = await toolCache.downloadTool(powershellScriptUrl)
+  const scriptPath = await withSpan('download', () =>
+    toolCache.downloadTool(powershellScriptUrl)
+  )
 
   const psArgs = [
     '-ExecutionPolicy',
