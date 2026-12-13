@@ -119,6 +119,19 @@ describe('versionMatchesTag', () => {
     expect(versionMatchesTag('1.4.0+20260707', '1.4.0+20260707')).toBe(true)
   })
 
+  it('build metadata on plain semver tag', () => {
+    expect(versionMatchesTag('1.6.4+5108113', '1.6.4')).toBe(true)
+  })
+
+  it('build metadata on prerelease tag', () => {
+    expect(versionMatchesTag('1.0.0-beta10+6f7ffa7', '1.0.0-beta10')).toBe(true)
+  })
+
+  it('different version with build metadata does not match', () => {
+    expect(versionMatchesTag('1.6.5+5108113', '1.6.4')).toBe(false)
+    expect(versionMatchesTag('1.6.40+5108113', '1.6.4')).toBe(false)
+  })
+
   it('commit-hash suffix on plain semver tag', () => {
     expect(versionMatchesTag('1.0.0.6f7ffa7', '1.0.0')).toBe(true)
   })

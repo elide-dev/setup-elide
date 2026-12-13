@@ -38,9 +38,13 @@ import { installViaRpm } from './install-rpm'
  * tag. An exact match always qualifies; a commit-hash suffix separated by a dot
  * (e.g. "1.4.0+20260707.6f7ffa7" for tag "1.4.0+20260707") also qualifies,
  * because the binary appends ".{commithash}" to the tag it was built from.
+ * SemVer build metadata ("+...") never affects precedence, so a binary that
+ * only adds it (e.g. "1.6.4+5108113" for tag "1.6.4") matches too.
  */
 export function versionMatchesTag(ver: string, tag: string): boolean {
-  return ver === tag || ver.startsWith(tag + '.')
+  if (ver === tag || ver.startsWith(tag + '.')) return true
+  // A tag that pins its own metadata (e.g. a build date) is compared as-is.
+  return !tag.includes('+') && ver.split('+', 1)[0] === tag
 }
 
 export function notSupported(options: ElideSetupActionOptions): null | Error {
