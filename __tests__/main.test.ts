@@ -1,3 +1,6 @@
+import { mkdtemp, readdir, readlink, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, it, expect, beforeEach, jest, mock } from 'bun:test'
 
 // Create mock functions
@@ -572,6 +575,36 @@ describe('action', () => {
     )
     expect(setFailedMock).not.toHaveBeenCalled()
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'exports only elide even when its distribution contains a compiler',
+    async () => {
+      setupMocks()
+      const previous = process.env.RUNNER_TEMP
+      const dir = await mkdtemp(join(tmpdir(), 'elide with spaces-'))
+      try {
+        process.env.RUNNER_TEMP = dir
+        await writeFile(join(dir, 'cc'), 'bundled compiler')
+        await writeFile(join(dir, 'elide'), 'runtime')
+        whichMock.mockResolvedValue(join(dir, 'elide'))
+        getInputMock.mockImplementation((name: string) => {
+          if (name === OptionName.EXPORT_PATH) return 'elide-only'
+          if (name === OptionName.INSTALLER) return 'shell'
+          return ''
+        })
+        await main.run()
+        expect(setFailedMock).not.toHaveBeenCalled()
+        expect(addPathMock).toHaveBeenCalledTimes(1)
+        const bin = addPathMock.mock.calls[0][0]
+        expect(await readdir(bin)).toEqual(['elide'])
+        expect(await readlink(join(bin, 'elide'))).toBe(join(dir, 'elide'))
+      } finally {
+        if (previous === undefined) delete process.env.RUNNER_TEMP
+        else process.env.RUNNER_TEMP = previous
+        await rm(dir, { recursive: true, force: true })
+      }
+    }
+  )
 
   it('should not export to path when export_path is false', async () => {
     setupMocks()

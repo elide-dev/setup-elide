@@ -5,6 +5,7 @@ import {
   beforeEach,
   afterEach,
   jest,
+  spyOn,
   mock
 } from 'bun:test'
 import { createHash } from 'node:crypto'
@@ -1031,6 +1032,7 @@ echo '${signed()}'
 
 // Public, signed Sigstore bundle for github.com/elide-dev/elide/releases/tag/v1.6.4.
 // Keep the original signature and timestamp so these tests exercise real cryptography.
+import { Verifier } from '@sigstore/verify'
 import releaseBundle from './fixtures/elide-v1.6.4.json'
 
 describe('GitHub release verification without gh', () => {
@@ -1079,6 +1081,51 @@ describe('GitHub release verification without gh', () => {
       'daaf0e1db5b18ba0bfbb8193bbb2c2cb0f730a944e63fc19161fcf440d4339a1'
     )
     expect(result.has('elide.python.linux-amd64.tgz')).toBe(true)
+  })
+  it('requires the exact GitHub release signer identity', async () => {
+    const verify = spyOn(Verifier.prototype, 'verify')
+    try {
+      verify.mockReturnValueOnce({
+        identity: {
+          subjectAlternativeName:
+            'https://dotcom.releases.github.com.example.org'
+        }
+      } as ReturnType<Verifier['verify']>)
+      await expect(verifyRelease(tag, 'test')).rejects.toThrow(
+        'Unexpected GitHub release signer'
+      )
+    } finally {
+      verify.mockRestore()
+    }
+  })
+  it('rejects an unexpected envelope type', async () => {
+    bundle.dsseEnvelope.payloadType = 'text/plain'
+    await expect(verifyRelease(tag, 'test')).rejects.toThrow(
+      'Unexpected GitHub release bundle'
+    )
+  })
+  it('rejects a malformed ref before requesting any bundle', async () => {
+    ref = 'invalid'
+    await expect(verifyRelease(tag, 'test')).rejects.toThrow(
+      'Invalid GitHub release ref'
+    )
+    expect(api).toHaveBeenCalledTimes(1)
+  })
+  it('ignores attestations created by other initiators', async () => {
+    api
+      .mockResolvedValueOnce(
+        Response.json({ ref: 'refs/tags/' + tag, object: { sha } })
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          attestations: [
+            { initiator: 'user', repository_id: 506113888, bundle }
+          ]
+        })
+      )
+    await expect(verifyRelease(tag, 'test')).rejects.toThrow(
+      'No signed GitHub release'
+    )
   })
   it('rejects a changed signed payload', async () => {
     const env = bundle.dsseEnvelope
