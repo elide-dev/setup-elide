@@ -42,9 +42,54 @@ The archive installer downloads the base runtime and Python overlay concurrently
 - `'true'` requires an immutable release from `elide-dev/elide`. It rejects custom URLs, non-archive installers, and `version: local`. It bypasses existing binaries on `PATH`.
 - `'false'` opts out of attestation verification.
 
-The action uses [`gh release verify`](https://cli.github.com/manual/gh_release_verify) when GitHub CLI is installed. If the CLI is absent, the action queries GitHub's API for the tag and release attestation. It uses Sigstore to verify the signature, GitHub release signer, certificate chain and signed timestamp against bundled GitHub trust material. A failed CLI check stops installation.
+By default, `verifier: auto` uses [`gh release verify`](https://cli.github.com/manual/gh_release_verify). If GitHub CLI is missing or lacks the required command or flag, the action uses its built-in verifier. Authentication errors, network failures, invalid signatures and malformed results stop the install.
+
+Set `verifier: api` to use the built-in verifier directly. It fetches the tag and release attestation from GitHub's API and uses Sigstore to check the signature, GitHub release signer, certificate chain and signed timestamp against bundled GitHub trust material. The `verify` input controls when verification is required.
 
 Both paths check the signed release statement's repository, tag, and SHA-256 digest for each exact asset name before extraction. This authenticates release membership. It does not certify the build workflow or the contents of a previously populated runner cache.
+
+### Restricting network access with `harden-runner`
+
+For a verified GitHub release, use `verifier: api` to keep the download and verification requests to three hosts. This also works with the Python overlay. Set `verify: 'true'` to require verification and `telemetry: 'false'` to disable analytics and traces.
+
+Put [Harden-Runner](https://github.com/step-security/harden-runner) first in the job. Start with `egress-policy: audit`, review what the **whole job** uses, then merge these entries into your allowlist before switching to `block`. Account separately for [runner communication](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#communication-requirements-for-github-hosted-runners), other actions, and commands you run after setup.
+
+```yaml
+steps:
+  - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+    with:
+      egress-policy: block
+      allowed-endpoints: |
+        api.github.com:443
+        github.com:443
+        release-assets.githubusercontent.com:443
+
+  - uses: elide-dev/setup-elide@435db06d24f15fc78047744438c3754a3e28180c
+    with:
+      version: '1.6.4'
+      verify: 'true'
+      verifier: api
+      telemetry: 'false'
+```
+
+| Endpoint | Purpose |
+| --- | --- |
+| `api.github.com:443` | Resolve release metadata, look up the tag and fetch the signed release attestation. The built-in verifier checks the bundle locally. |
+| `github.com:443` | Request each release archive by tag and asset name. |
+| `release-assets.githubusercontent.com:443` | Download the archive bytes after GitHub redirects the request. |
+
+A verified tool-cache hit for an exact version skips these requests. Test the policy on a cold install, or use `no_cache: true` to exercise the download path.
+
+Other configurations can require additional endpoints. Allow only the ones you use.
+
+| When | Additional destinations |
+| --- | --- |
+| `verifier: auto` with a compatible GitHub CLI | `tuf-repo.github.com:443` for GitHub's Sigstore trust material and a GitHub-provided storage host for the attestation bundle. We observed `tmaproduction.blob.core.windows.net:443`. The host can vary, so audit your runner or use `verifier: api`. |
+| [Telemetry](#telemetry) on GitHub-hosted runners | `w.elide.events:443` for install events and traces by default, or only your configured OTLP collector's host and port. Self-hosted runners skip both. |
+| Legacy CDN archives, MSI, PKG or RPM | `elide.zip:443` for packages and any redirect targets. Package managers may also contact configured repositories. |
+| APT | `keys.elide.dev:443` for the signing key, `dl.elide.dev:443` for the package repository and the runner's configured APT mirrors for index updates and dependencies. |
+| Shell installer | `dl.elide.dev:443` for the script. Depending on platform and release, the script can use GitHub release hosts, `dist.elide.zip:443` or `elide.zip:443` for downloads. Audit the script's requests before enforcing a policy. |
+| `custom_url` | Your download host and port plus any redirect destinations. |
 
 ## Usage Examples
 
@@ -112,6 +157,7 @@ Both paths check the signed release statement's repository, tag, and SHA-256 dig
 | `components` | `string` | _(none)_ | Optional archive components, separated by commas or newlines |
 | `compression` | `string` | `auto` | Preferred Unix archive format, `auto`, `gzip`, or `xz` |
 | `verify` | `string` | `auto` | GitHub release attestation policy, `auto`, `true`, or `false` |
+| `verifier` | `string` | `auto` | Prefer GitHub CLI (`auto`) or use the built-in Sigstore verifier (`api`) |
 | `installer` | `string` | `archive` | Installation method (see [Installers](#installers) below) |
 | `os` | `string` | _(auto)_ | Target OS override |
 | `arch` | `string` | _(auto)_ | Target architecture override |
