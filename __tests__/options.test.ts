@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'bun:test'
 import buildOptions, {
   normalizeArch,
+  parseComponents,
+  parseVerification,
   normalizeChannel,
   normalizeOs,
   normalizeInstaller,
@@ -137,5 +139,19 @@ describe('validateInstallerForPlatform', () => {
     expect(result.valid).toBe(false)
     expect(result.reason).toBeDefined()
     expect(result.reason).toContain('Windows')
+  })
+})
+
+describe('components and verification', () => {
+  it('accepts newline and comma lists, normalizes case and skips duplicates', () => {
+    expect(parseComponents('  Python, python\r\nPYTHON\n')).toEqual(['python'])
+    expect(parseComponents('')).toEqual([])
+    expect(() => parseComponents('python, ruby')).toThrow('Unknown component')
+  })
+  it('rejects ambiguous verification settings', () => {
+    expect(parseVerification('')).toBe('auto')
+    expect(parseVerification('TRUE')).toBe('true')
+    expect(parseVerification('false')).toBe('false')
+    expect(() => parseVerification('maybe')).toThrow('verify')
   })
 })

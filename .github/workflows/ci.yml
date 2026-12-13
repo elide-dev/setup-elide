@@ -94,6 +94,12 @@ jobs:
           - name: linux-amd64 (archive)
             runner: ubuntu-latest
             installer: archive
+          - name: linux-amd64 (verified Python)
+            runner: ubuntu-latest
+            installer: archive
+            components: python
+            version: '1.6.4'
+            verify: 'true'
           - name: linux-amd64 (shell)
             runner: ubuntu-latest
             installer: shell
@@ -150,12 +156,42 @@ jobs:
         uses: ./
         with:
           installer: ${{ matrix.installer }}
+          version: ${{ matrix.version || 'latest' }}
+          components: ${{ matrix.components || '' }}
+          verify: ${{ matrix.verify || 'auto' }}
+          telemetry: false
 
       - name: "Test: Verify Installation"
         shell: bash
         run: |
           elide --version
-          echo "Path: ${{ steps.test-action.outputs.path }}"
-          echo "Version: ${{ steps.test-action.outputs.version }}"
-          echo "Cached: ${{ steps.test-action.outputs.cached }}"
-          echo "Installer: ${{ steps.test-action.outputs.installer }}"
+          if [[ "${{ matrix.installer }}" == archive ]]; then
+            test "${{ steps.test-action.outputs.verified }}" = true
+          fi
+
+      - name: Run Python with the installed overlay
+        if: matrix.components == 'python'
+        shell: bash
+        run: |
+          echo 'print(6 * 7)' > "$RUNNER_TEMP/smoke.py"
+          elide run "$RUNNER_TEMP/smoke.py" | grep -Fx 42
+
+      - name: Repeat verified Python install
+        if: matrix.components == 'python'
+        id: repeat
+        uses: ./
+        with:
+          version: ${{ matrix.version }}
+          components: |
+            python
+          verify: 'true'
+          telemetry: false
+
+      - name: Check verified cache hit
+        if: matrix.components == 'python'
+        env:
+          COMPONENTS: ${{ steps.repeat.outputs.components }}
+        run: |
+          test "${{ steps.repeat.outputs.cached }}" = true
+          test "${{ steps.repeat.outputs.verified }}" = true
+          test "$COMPONENTS" = '["python"]'

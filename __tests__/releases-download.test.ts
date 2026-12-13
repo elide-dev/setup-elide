@@ -1,4 +1,16 @@
-import { describe, it, expect, beforeEach, jest, mock } from 'bun:test'
+import {
+  describe,
+  it,
+  expect,
+  beforeEach,
+  afterEach,
+  jest,
+  mock
+} from 'bun:test'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { join, delimiter } from 'node:path'
+import { tmpdir } from 'node:os'
 
 // Mock functions
 const debugMock = jest.fn()
@@ -250,8 +262,10 @@ describe('downloadRelease', () => {
     cacheDirMock.mockResolvedValue('/cache/elide')
     findMock.mockReturnValue('')
     obtainVersionMock.mockResolvedValue('1.0.0')
-    requestMock.mockResolvedValue({
-      data: { tag_name: '1.0.0', name: 'Elide 1.0.0' }
+    requestMock.mockImplementation(async (_endpoint, params) => {
+      if (params.tag)
+        throw Object.assign(new Error('Not Found'), { status: 404 })
+      return { data: { tag_name: '1.0.0', name: 'Elide 1.0.0' } }
     })
   })
 
@@ -333,19 +347,6 @@ describe('downloadRelease', () => {
     expect(result.version.tag_name).toBe('1.4.1+20260716')
   })
 
-  it('should NOT call the GitHub API for a build-metadata pin on a warm cache hit', async () => {
-    findMock.mockReturnValue('/cache/tools/elide/1.4.1-build.20260716/amd64')
-    const options = buildOptions({
-      os: 'linux',
-      arch: 'amd64',
-      version: '1.4.1+20260716'
-    })
-    const result = await downloadRelease(options)
-    expect(requestMock).not.toHaveBeenCalled()
-    expect(downloadToolMock).not.toHaveBeenCalled()
-    expect(result.cached).toBe(true)
-  })
-
   it('should NOT call the GitHub API for a "+"-containing pin that is not semver-shaped', async () => {
     const options = buildOptions({
       os: 'linux',
@@ -372,10 +373,11 @@ describe('downloadRelease', () => {
     expect(result.version.tag_name).toBe('1.4.1+20260716')
   })
 
-  it('should NOT call the GitHub API for a plain semver pin (scoping regression guard)', async () => {
+  it('can skip API lookup for a plain semver pin with verification off', async () => {
     const options = buildOptions({
       os: 'linux',
       arch: 'amd64',
+      verify: 'false',
       version: '1.2.3'
     })
     await downloadRelease(options)
@@ -431,8 +433,11 @@ describe('downloadRelease', () => {
       custom_url: 'https://example.com/elide.txz'
     })
     await downloadRelease(options)
-    // The txz path will attempt xz extraction; verify it was called
-    expect(downloadToolMock).toHaveBeenCalled()
+    expect(extractTarMock).toHaveBeenCalledWith(
+      '/tmp/custom.txz',
+      expect.any(String),
+      ['xJ', '--strip-components=1', '--no-same-owner']
+    )
   })
 
   it('should detect zip custom_url archive type', async () => {
@@ -466,7 +471,7 @@ describe('downloadRelease', () => {
       version: '1.0.0'
     })
     await expect(downloadRelease(options)).rejects.toThrow('network error')
-    expect(errorMock).toHaveBeenCalled()
+    expect(cacheDirMock).not.toHaveBeenCalled()
   })
 
   it('should handle custom_url download failure', async () => {
@@ -480,21 +485,18 @@ describe('downloadRelease', () => {
     await expect(downloadRelease(options)).rejects.toThrow(
       'custom download failed'
     )
-    expect(errorMock).toHaveBeenCalled()
+    expect(cacheDirMock).not.toHaveBeenCalled()
   })
 
-  it('should gracefully handle extraction failure', async () => {
+  it('fails closed on extraction failure', async () => {
     extractTarMock.mockRejectedValue(new Error('tar failed'))
     const options = buildOptions({
       os: 'linux',
       arch: 'amd64',
       version: '1.0.0'
     })
-    // Should not throw — falls back to elideHome
-    await downloadRelease(options)
-    expect(warningMock).toHaveBeenCalledWith(
-      expect.stringContaining('Failed to extract')
-    )
+    await expect(downloadRelease(options)).rejects.toThrow('tar failed')
+    expect(cacheDirMock).not.toHaveBeenCalled()
   })
 
   // --- Toolchain caching tests (Classic + 1.0) ---
@@ -722,5 +724,265 @@ describe('downloadRelease', () => {
       expect(downloadToolMock).toHaveBeenCalled()
       expect(findMock).toHaveBeenCalledWith('elide-release', '1.0.0', 'aarch64')
     })
+  })
+})
+
+const { releaseDigests, verifyRelease } = await import('../src/attestation')
+const { selectArchives, cachedRelease } = await import('../src/archives')
+
+describe('official release archives', () => {
+  const tag = 'v1.6.4'
+  const base = 'elide.linux-amd64.tgz'
+  const python = 'elide.python.linux-amd64.tgz'
+  const assets = [base, python].map(name => ({
+    name,
+    browser_download_url: 'https://example.org/' + name
+  }))
+  const release = { tag_name: tag, immutable: true, assets }
+  const statement = {
+    predicateType: 'https://in-toto.io/attestation/release/v0.2',
+    predicate: { repository: 'elide-dev/elide', tag },
+    subject: assets.map(({ name }) => ({
+      name,
+      digest: { sha256: createHash('sha256').update(name).digest('hex') }
+    }))
+  }
+  const signed = (claims = statement) =>
+    JSON.stringify({ verificationResult: { statement: claims } })
+  const options = buildOptions({
+    version: '1.6.4',
+    os: 'linux',
+    arch: 'amd64',
+    components: ['python'],
+    token: 'test',
+    verify: 'true'
+  })
+  const original = {
+    PATH: process.env.PATH,
+    RUNNER_TOOL_CACHE: process.env.RUNNER_TOOL_CACHE
+  }
+  let root: string
+
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'setup-elide-test-'))
+    process.env.RUNNER_TOOL_CACHE = root
+    process.env.PATH = root + delimiter + original.PATH
+    // Stand in for gh's trust service. Exercise the real CLI arguments and digest checks.
+    await writeFile(
+      join(root, 'gh'),
+      `#!/bin/sh
+[ "$*" = "release verify v1.6.4 --repo github.com/elide-dev/elide --format json" ] || exit 1
+[ "$GH_TOKEN" = test ] || exit 2
+echo '${signed()}'
+`,
+      { mode: 0o755 }
+    )
+    getOctokitMock.mockReturnValue({ request: requestMock })
+    requestMock.mockClear().mockResolvedValue({ data: release })
+    downloadToolMock
+      .mockClear()
+      .mockImplementation(async (url: string, file: string) => {
+        await writeFile(file, url.split('/').pop()!)
+        return file
+      })
+    extractTarMock
+      .mockClear()
+      .mockImplementation(async (file: string, dir: string) => {
+        if (file.endsWith(python)) {
+          await mkdir(join(dir, 'conf/components'), { recursive: true })
+          await writeFile(
+            join(dir, 'conf/components/python'),
+            'version=1.6.4\nplatform=linux-amd64\n'
+          )
+        }
+        await mkdir(join(dir, 'bin'), { recursive: true })
+        await writeFile(join(dir, 'bin/elide'), 'runtime')
+        return dir
+      })
+  })
+  afterEach(async () => {
+    Object.assign(process.env, original)
+    await rm(root, { recursive: true, force: true })
+  })
+
+  it('checks the signed repository, tag, predicate and unique digests', async () => {
+    expect(releaseDigests(signed(), tag).size).toBe(2)
+    expect(() => releaseDigests(signed(), 'v1.6.3')).toThrow('Unexpected')
+    expect(() =>
+      releaseDigests(
+        signed({ ...statement, predicate: { tag, repository: 'other/repo' } }),
+        tag
+      )
+    ).toThrow('Unexpected')
+    expect(() =>
+      releaseDigests(signed({ ...statement, predicateType: 'other' }), tag)
+    ).toThrow('Unexpected')
+    expect(() =>
+      releaseDigests(
+        signed({
+          ...statement,
+          subject: [...statement.subject, ...statement.subject]
+        }),
+        tag
+      )
+    ).toThrow('ambiguous')
+    await expect(verifyRelease('--help')).rejects.toThrow('Invalid release tag')
+  })
+
+  it('selects the right channel without treating a nightly as a preview', async () => {
+    requestMock.mockResolvedValue({
+      data: [
+        { tag_name: '1.7.0+20261213', prerelease: true },
+        { tag_name: 'v1.7.0-rc.1', prerelease: true },
+        release
+      ]
+    })
+    expect((await resolveLatestVersion('test', 'nightly')).tag_name).toBe(
+      '1.7.0+20261213'
+    )
+    expect((await resolveLatestVersion('test', 'preview')).tag_name).toBe(
+      'v1.7.0-rc.1'
+    )
+  })
+
+  it('checks both files before applying the Python overlay and reuses a complete cached install', async () => {
+    const first = await downloadRelease(options)
+    expect(first.verified).toBe(true)
+    expect(first.cached).toBe(false)
+    expect(
+      extractTarMock.mock.calls.map(([file]) => file.split('/').pop())
+    ).toEqual([base, python])
+    expect(
+      cachedRelease({ ...options, components: [] }, tag, true)
+    ).toBeUndefined()
+    expect(
+      cachedRelease({ ...options, channel: 'preview' }, tag, true)
+    ).toBeUndefined()
+    expect(
+      cachedRelease({ ...options, arch: 'aarch64' }, tag, true)
+    ).toBeUndefined()
+    expect(
+      cachedRelease({ ...options, no_cache: true }, tag, true)
+    ).toBeUndefined()
+    expect(
+      cachedRelease({ ...options, force: true }, tag, true)
+    ).toBeUndefined()
+    expect(cachedRelease(options, tag, false)).toBeUndefined()
+    requestMock.mockClear()
+    downloadToolMock.mockClear()
+    const next = await downloadRelease(options)
+    expect(next.cached).toBe(true)
+    expect(next.elidePath).toBe(first.elidePath)
+    expect(requestMock).not.toHaveBeenCalled()
+    expect(downloadToolMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects a modified overlay before any extraction and leaves no cache hit', async () => {
+    downloadToolMock.mockImplementation(async (_url: string, file: string) => {
+      await writeFile(file, base)
+      return file
+    })
+    await expect(
+      downloadRelease({ ...options, verify: 'auto' })
+    ).rejects.toThrow('does not match')
+    expect(extractTarMock).not.toHaveBeenCalled()
+    expect(cachedRelease(options, tag, true)).toBeUndefined()
+  })
+
+  it('does not downgrade if gh verification fails', async () => {
+    await writeFile(join(root, 'gh'), '#!/bin/sh\nexit 1\n')
+    await expect(
+      downloadRelease({ ...options, verify: 'auto' })
+    ).rejects.toThrow('Cannot verify')
+    expect(extractTarMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects missing components before downloading and maps Windows zip files', async () => {
+    requestMock.mockResolvedValue({
+      data: { ...release, assets: assets.slice(0, 1) }
+    })
+    await expect(downloadRelease(options)).rejects.toThrow('No python archive')
+    expect(downloadToolMock).not.toHaveBeenCalled()
+    const zip = {
+      name: 'elide.windows-amd64.zip',
+      url: 'https://example.org/windows'
+    }
+    expect(
+      selectArchives(
+        { ...options, os: 'windows', components: [] },
+        { tag_name: tag, assets: [zip], userProvided: true }
+      )
+    ).toEqual([zip])
+  })
+
+  it('rejects an overlay for another runtime before caching', async () => {
+    extractTarMock.mockImplementation(async (_file: string, dir: string) => {
+      await mkdir(join(dir, 'conf/components'), { recursive: true })
+      await mkdir(join(dir, 'bin'), { recursive: true })
+      await writeFile(join(dir, 'bin/elide'), 'runtime')
+      await writeFile(
+        join(dir, 'conf/components/python'),
+        'version=1.6.3\nplatform=linux-amd64'
+      )
+      return dir
+    })
+    await expect(downloadRelease(options)).rejects.toThrow('Mismatched')
+    expect(cachedRelease(options, tag, true)).toBeUndefined()
+  })
+
+  it('publishes concurrent installs atomically, then reuses the same cache for latest', async () => {
+    const [one, two] = await Promise.all([
+      downloadRelease(options),
+      downloadRelease(options)
+    ])
+    expect(one.elidePath).toBe(two.elidePath)
+    expect([one.cached, two.cached].sort()).toEqual([false, true])
+    const latest = await downloadRelease({ ...options, version: 'latest' })
+    expect(latest.cached).toBe(true)
+    expect(latest.elidePath).toBe(one.elidePath)
+  })
+
+  it('keeps an explicit installation separate and refuses to mix files', async () => {
+    const install_path = join(root, 'explicit')
+    const result = await downloadRelease({ ...options, install_path })
+    expect(result.elideHome).toBe(install_path)
+    expect(cachedRelease(options, tag, true)).toBeUndefined()
+    await expect(downloadRelease({ ...options, install_path })).rejects.toThrow(
+      'empty directory'
+    )
+  })
+
+  it('fails on a missing binary even if extraction reported success', async () => {
+    extractTarMock.mockResolvedValue('/empty')
+    await expect(downloadRelease(options)).rejects.toThrow('binary missing')
+    expect(cachedRelease(options, tag, true)).toBeUndefined()
+  })
+
+  it('does not accept an unrelated tag or use a custom URL for verification', async () => {
+    requestMock.mockResolvedValue({ data: { ...release, tag_name: 'v1.6.3' } })
+    await expect(downloadRelease(options)).rejects.toThrow(
+      'different release tag'
+    )
+    await expect(
+      downloadRelease({ ...options, custom_url: 'https://example.org/other' })
+    ).rejects.toThrow('Custom URLs')
+    expect(downloadToolMock).not.toHaveBeenCalled()
+  })
+
+  it('does not treat rate limits as missing attestations', async () => {
+    requestMock.mockRejectedValue(new Error('rate limit'))
+    await expect(
+      withInstantRetryDelay(() => downloadRelease(options))
+    ).rejects.toThrow('rate limit')
+    expect(downloadToolMock).not.toHaveBeenCalled()
+  })
+
+  it('does not silently select a stable build for an empty nightly channel', async () => {
+    requestMock.mockResolvedValue({
+      data: [{ ...release, draft: true }, release]
+    })
+    await expect(
+      withInstantRetryDelay(() => resolveLatestVersion('test', 'nightly'))
+    ).rejects.toThrow('No recent nightly')
   })
 })

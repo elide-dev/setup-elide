@@ -58,9 +58,11 @@ describe('command', () => {
     })
     const version = await obtainVersion('/usr/bin/elide')
     expect(version).toBe('1.2.3')
-    expect(getExecOutputMock).toHaveBeenCalledWith('"/usr/bin/elide"', [
-      ElideArgument.VERSION
-    ])
+    expect(getExecOutputMock).toHaveBeenCalledWith(
+      '"/usr/bin/elide"',
+      [ElideArgument.VERSION],
+      { silent: true }
+    )
   })
 
   it('obtainVersion should strip %0A markers', async () => {

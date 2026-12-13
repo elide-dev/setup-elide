@@ -17,6 +17,33 @@ This repository provides a [GitHub Action][0] to install the [Elide][1] runtime 
 
 This installs the latest release build of Elide and adds it to the `PATH`.
 
+## Python and verified installs
+
+The following inputs are available on this branch ahead of the next release. Use the matching action revision when trying them.
+
+```yaml
+- uses: elide-dev/setup-elide@main
+  with:
+    version: '1.6.4'
+    components: |
+      python
+    verify: 'true'
+
+- run: elide run hello.py
+```
+
+The archive installer downloads the base runtime and Python overlay concurrently from the same release. It checks both archives before extracting the base, then applies the overlay and checks its platform and version marker. Omit `components` for the smaller base install.
+
+`components` accepts one name per line or a comma-separated string. GitHub passes action inputs as strings, so use a YAML block scalar as shown above. Names are case-insensitive and duplicates are ignored. Currently `python` is the only supported component. Unknown names and missing overlays fail the install.
+
+### Release verification
+
+- `auto` (default) checks immutable GitHub release archives. A failed check stops the install. Legacy archives without immutable release metadata emit a warning. Existing binaries, custom URLs, package installers, and shell scripts do not get this check.
+- `'true'` requires an immutable release from `elide-dev/elide`. It rejects custom URLs, non-archive installers, and `version: local`. It bypasses existing binaries on `PATH`.
+- `'false'` opts out of attestation verification.
+
+Verification needs a GitHub CLI with [`gh release verify`](https://cli.github.com/manual/gh_release_verify) and a token that can read the public release. The action passes its `token` input to the CLI. It checks the signed release statement's repository, tag, and SHA-256 digest for each exact asset name. This authenticates release membership. It does not certify the build workflow or the contents of a previously populated runner cache.
+
 ## Usage Examples
 
 **Install a specific version**
@@ -80,10 +107,12 @@ This installs the latest release build of Elide and adds it to the `PATH`.
 |---|---|---|---|
 | `version` | `string` | `latest` | Version to install, or `latest` for the newest release |
 | `channel` | `string` | `release` | Release channel: `nightly`, `preview`, or `release` |
+| `components` | `string` | _(none)_ | Optional archive components, separated by commas or newlines |
+| `verify` | `string` | `auto` | GitHub release attestation policy, `auto`, `true`, or `false` |
 | `installer` | `string` | `archive` | Installation method (see [Installers](#installers) below) |
 | `os` | `string` | _(auto)_ | Target OS override |
 | `arch` | `string` | _(auto)_ | Target architecture override |
-| `install_path` | `string` | _(conventional)_ | Custom install directory |
+| `install_path` | `string` | _(automatic)_ | Custom directory for extraction. Use an empty directory for GitHub release archives. |
 | `force` | `boolean` | `false` | Force installation even if Elide is already installed |
 | `export_path` | `boolean` | `true` | Add Elide to the `PATH` |
 | `no_cache` | `boolean` | `false` | Disable the GitHub Actions tool cache |
@@ -97,13 +126,15 @@ This installs the latest release build of Elide and adds it to the `PATH`.
 | Output | Description |
 |---|---|
 | `path` | Path to the installed Elide binary |
+| `verified` | `true` for a verified download or a hit in its separate runner cache |
+| `components` | JSON array of requested components installed by the action, for example `["python"]` |
 | `version` | Installed version string |
 | `cached` | `true` if the installation was served from the tool cache |
 | `installer` | The effective installer method that was used |
 
 ## Installers
 
-The `installer` input controls how Elide is installed. The default (`archive`) downloads a prebuilt archive from the Elide CDN (or, for pinned nightly/build-metadata versions, the matching GitHub release asset) and caches it using the GitHub Actions tool cache.
+The `installer` input controls how Elide is installed. The default (`archive`) uses GitHub release assets for current builds and supports the Elide CDN for older builds.
 
 | Installer | Platforms | Description |
 |---|---|---|
@@ -129,7 +160,9 @@ If you choose an installer that doesn't match your platform (e.g., `msi` on Linu
 
 ## Caching
 
-The `archive` installer uses the [GitHub Actions tool cache][4] to avoid re-downloading on subsequent runs. Cache keys are scoped by version and architecture. Set `no_cache: true` to disable caching.
+Pin a version for the fastest repeat install. A cached immutable release can be reused on the same runner without a GitHub API call. `latest` checks which release is current first. The cache separates release tags, channels, platforms, components, and verification status. New GitHub release installs move into the runner tool cache without a full directory copy.
+
+Cache hits trust the local runner. Only share the cache with trusted jobs. Set `no_cache: true` to skip cache reads and writes, or `force: true` to bypass an existing installation. An explicit custom install directory bypasses the release cache.
 
 ## Telemetry
 
@@ -144,12 +177,7 @@ To opt out:
 
 ## GitHub Integration
 
-This action uses GitHub Actions features to provide a polished CI experience:
-
-- **Grouped log output** -- Installation phases are wrapped in collapsible log groups
-- **Job summary** -- A summary table is written to the Actions Summary tab showing version, platform, installer, timing, and cache status
-- **Annotations** -- Errors and warnings appear as titled annotations in the Actions UI
-- **Rich outputs** -- Downstream steps can branch on `cached`, `installer`, `version`, and `path`
+Setup groups configuration, installation, and runtime checks into collapsible log sections. The job summary shows the installed version, components, cache status, verification, and elapsed time. Expand **🔍 Installation details** for the channel, platform, installer, and executable path. Runner debug mode also runs `elide info`.
 
 ## What is Elide?
 
