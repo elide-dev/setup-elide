@@ -9,6 +9,7 @@ export enum OptionName {
   VERSION = 'version',
   CHANNEL = 'channel',
   COMPONENTS = 'components',
+  COMPRESSION = 'compression',
   VERIFY = 'verify',
   OS = 'os',
   ARCH = 'arch',
@@ -25,6 +26,7 @@ export enum OptionName {
 
 const supportedComponents = ['python'] as const
 export type Component = (typeof supportedComponents)[number]
+export type Compression = 'auto' | 'gzip' | 'xz'
 export type Verification = 'auto' | 'true' | 'false'
 
 export function parseComponents(input: string): Component[] {
@@ -40,6 +42,12 @@ export function parseComponents(input: string): Component[] {
     }
   }
   return supportedComponents.filter(name => names.includes(name))
+}
+
+export function parseCompression(input: string): Compression {
+  const value = input.trim().toLowerCase() || 'auto'
+  if (value === 'auto' || value === 'gzip' || value === 'xz') return value
+  throw new Error('compression must be auto, gzip, or xz')
 }
 
 export function parseVerification(input: string): Verification {
@@ -62,6 +70,7 @@ export type InstallerMethod =
  */
 export interface ElideSetupActionOptions {
   components: Component[]
+  compression: Compression
   verify: Verification
 
   // Desired version of Elide; the special token `latest` resolves the latest version.
@@ -128,6 +137,7 @@ const defaultTargetPath =
 export const defaults: ElideSetupActionOptions = {
   version: 'latest',
   components: [],
+  compression: 'auto',
   verify: 'auto',
   channel: 'release',
   installer: 'archive',
@@ -317,6 +327,7 @@ function booleanInput(name: string, defaultValue: boolean): boolean {
  */
 export function buildOptionsFromInputs(): ElideSetupActionOptions {
   return buildOptions({
+    compression: parseCompression(core.getInput(OptionName.COMPRESSION)),
     components: parseComponents(core.getInput(OptionName.COMPONENTS)),
     verify: parseVerification(core.getInput(OptionName.VERIFY)),
     version: stringInput(OptionName.VERSION, 'latest'),

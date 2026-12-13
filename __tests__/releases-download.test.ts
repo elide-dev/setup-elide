@@ -48,6 +48,7 @@ mock.module('@actions/io', () => ({
   rmRF: jest.fn(),
   mkdirP: jest.fn()
 }))
+mock.module('../src/extract', () => ({ extractTar: extractTarMock }))
 mock.module('@actions/tool-cache', () => ({
   downloadTool: downloadToolMock,
   extractTar: extractTarMock,
@@ -436,7 +437,9 @@ describe('downloadRelease', () => {
     expect(extractTarMock).toHaveBeenCalledWith(
       '/tmp/custom.txz',
       expect.any(String),
-      ['xJ', '--strip-components=1', '--no-same-owner']
+      process.platform === 'linux'
+        ? true
+        : ['xJ', '--strip-components=1', '--no-same-owner']
     )
   })
 
@@ -804,6 +807,45 @@ echo '${signed()}'
     Object.assign(process.env, original)
     await rm(root, { recursive: true, force: true })
   })
+
+  it('prefers gzip by default and xz on request, with per-component fallback', () => {
+    const tgz = { name: base, url: 'base.tgz' }
+    const txz = { name: base.replace('.tgz', '.txz'), url: 'base.txz' }
+    const overlay = { name: python, url: 'python.tgz' }
+    const version = {
+      tag_name: tag,
+      userProvided: true,
+      assets: [txz, tgz, overlay]
+    }
+    expect(selectArchives(options, version)).toEqual([tgz, overlay])
+    expect(selectArchives({ ...options, compression: 'xz' }, version)).toEqual([
+      txz,
+      overlay
+    ])
+    expect(
+      selectArchives({ ...options, compression: 'gzip' }, version)
+    ).toEqual([tgz, overlay])
+  })
+
+  it.skipIf(process.platform !== 'linux')(
+    'falls back to gzip when the runner has no xz decoder',
+    async () => {
+      const txz = {
+        name: base.replace('.tgz', '.txz'),
+        browser_download_url: 'https://example.org/base.txz'
+      }
+      requestMock.mockResolvedValue({
+        data: { ...release, assets: [txz, ...assets] }
+      })
+      whichMock.mockResolvedValue('')
+      await downloadRelease({ ...options, compression: 'xz' })
+      expect(extractTarMock.mock.calls[0][0]).toEndWith('.tgz')
+      requestMock.mockResolvedValue({ data: { ...release, assets: [txz] } })
+      await expect(
+        downloadRelease({ ...options, components: [], compression: 'xz' })
+      ).rejects.toThrow('requires xz')
+    }
+  )
 
   it('checks the signed repository, tag, predicate and unique digests', async () => {
     expect(releaseDigests(signed(), tag).size).toBe(2)

@@ -94,6 +94,11 @@ jobs:
           - name: linux-amd64 (archive)
             runner: ubuntu-latest
             installer: archive
+          - name: linux-amd64 (xz)
+            runner: ubuntu-latest
+            installer: archive
+            compression: xz
+            version: '1.6.4'
           - name: linux-amd64 (verified Python)
             runner: ubuntu-latest
             installer: archive
@@ -157,6 +162,7 @@ jobs:
         with:
           installer: ${{ matrix.installer }}
           version: ${{ matrix.version || 'latest' }}
+          compression: ${{ matrix.compression || 'auto' }}
           components: ${{ matrix.components || '' }}
           verify: ${{ matrix.verify || 'auto' }}
           telemetry: false

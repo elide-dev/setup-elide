@@ -117,8 +117,9 @@ export type ElideRelease = {
   // Path to Elide's bin folder.
   elideBin: string
 
-  // Whether this release was served from the tool cache.
+  // Whether all archives were checked against the signed release statement.
   verified?: boolean
+  // Whether this release was served from the tool cache.
   cached?: boolean
 
   // Deferred cleanup or after-action method.
@@ -235,13 +236,10 @@ export async function buildDownloadUrl(
   options: ElideSetupActionOptions,
   version?: ElideVersionInfo
 ): Promise<{ url: URL; archiveType: ArchiveType }> {
-  const hasXz = await which('xz')
+  const hasXz = options.compression !== 'gzip' && (await which('xz'))
 
-  // Candidate archive formats in preference order. TXZ requires the `xz`
-  // CLI tool locally (unpackRelease shells out to it); GZIP/ZIP don't. A
-  // release may not publish every format, so when matching against release
-  // assets we try each viable candidate rather than committing to just the
-  // most-preferred one and missing an asset published in another format.
+  // Legacy releases may only publish one format. Prefer a matching asset
+  // over a CDN fallback when the runner can unpack it.
   const candidates: { ext: string; archiveType: ArchiveType }[] =
     options.os === ElideOS.WINDOWS
       ? [{ ext: 'zip', archiveType: ArchiveType.ZIP }]

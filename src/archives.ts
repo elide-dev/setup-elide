@@ -1,11 +1,13 @@
 import * as core from '@actions/core'
 import * as toolCache from '@actions/tool-cache'
+import { which } from '@actions/io'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rename, rm, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { checkDigest, sha256, verifyRelease } from './attestation'
+import { extractTar } from './extract'
 import { defaults, type ElideSetupActionOptions } from './options'
 import type { ElideVersionInfo, ElideRelease } from './releases'
 
@@ -23,7 +25,12 @@ export function selectArchives(
   version: ElideVersionInfo
 ): Archive[] {
   // Prefer gzip on hosted runners. It decompresses faster than xz.
-  const extensions = options.os === 'windows' ? ['zip'] : ['tgz', 'txz']
+  const extensions =
+    options.os === 'windows'
+      ? ['zip']
+      : options.compression === 'xz'
+        ? ['txz', 'tgz']
+        : ['tgz', 'txz']
   return ['', ...options.components].map(component => {
     const prefix = component ? `elide.${component}` : 'elide'
     for (const ext of extensions) {
@@ -39,7 +46,8 @@ export function selectArchives(
 
 export async function unpack(file: string, dest: string, ext: string) {
   if (ext === 'zip') return toolCache.extractZip(file, dest)
-  // Let tar stream decompression instead of writing an intermediate .tar.
+  if (process.platform === 'linux') return extractTar(file, dest, ext === 'txz')
+  // macOS ships BSD tar with native compression support.
   return toolCache.extractTar(file, dest, [
     ext === 'txz' ? 'xJ' : 'xz',
     '--strip-components=1',
@@ -146,7 +154,20 @@ export async function installArchives(
   verified: boolean
 ) {
   const tag = version.tag_name
-  const archives = selectArchives(options, version)
+  let archives = selectArchives(options, version)
+  if (
+    process.platform === 'linux' &&
+    archives.some(a => a.name.endsWith('.txz')) &&
+    !(await which('xz'))
+  ) {
+    archives = selectArchives({ ...options, compression: 'gzip' }, version)
+    if (archives.some(a => a.name.endsWith('.txz'))) {
+      throw new Error(
+        'This release requires xz. Install xz-utils on the runner.'
+      )
+    }
+    core.info('xz is unavailable on this runner. Using gzip instead.')
+  }
   const cache = cachePath(options, tag, verified)
   const explicit = options.install_path !== defaults.install_path
   const temp = process.env.RUNNER_TEMP || tmpdir()

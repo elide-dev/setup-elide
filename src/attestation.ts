@@ -75,7 +75,8 @@ export async function verifyRelease(tag: string, token?: string) {
 
 export async function sha256(file: string): Promise<string> {
   const hash = createHash('sha256')
-  for await (const chunk of createReadStream(file)) hash.update(chunk)
+  const stream = createReadStream(file, { highWaterMark: 1024 * 1024 })
+  for await (const chunk of stream) hash.update(chunk)
   return hash.digest('hex')
 }
 

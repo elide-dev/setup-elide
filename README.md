@@ -108,6 +108,7 @@ Verification needs a GitHub CLI with [`gh release verify`](https://cli.github.co
 | `version` | `string` | `latest` | Version to install, or `latest` for the newest release |
 | `channel` | `string` | `release` | Release channel: `nightly`, `preview`, or `release` |
 | `components` | `string` | _(none)_ | Optional archive components, separated by commas or newlines |
+| `compression` | `string` | `auto` | Preferred Unix archive format, `auto`, `gzip`, or `xz` |
 | `verify` | `string` | `auto` | GitHub release attestation policy, `auto`, `true`, or `false` |
 | `installer` | `string` | `archive` | Installation method (see [Installers](#installers) below) |
 | `os` | `string` | _(auto)_ | Target OS override |
@@ -157,6 +158,19 @@ If you choose an installer that doesn't match your platform (e.g., `msi` on Linu
 
 **OS aliases:** `darwin`, `mac`, `macos`, `windows`, `win`, `win32`, `linux`
 **Arch aliases:** `amd64`, `x64`, `x86_64`, `aarch64`, `arm64`
+
+## Faster cold installs
+
+For GitHub release archives, `compression: auto` prefers gzip on Linux and macOS. Linux streams decompressed data directly from Node into tar. Windows uses ZIP. On slower connections, try `compression: xz` to download fewer bytes. Elide 1.6.4 for Linux AMD64 is 472 MB as xz and 670 MB as gzip.
+
+```yaml
+- uses: elide-dev/setup-elide@main
+  with:
+    version: '1.6.4'
+    compression: xz
+```
+
+Linux requests up to four xz threads based on available CPU and memory. It respects existing `XZ_DEFAULTS` settings. The action falls back to gzip when xz is unavailable and a gzip asset exists. Both formats use the same verification policy and share the installed runtime cache. Custom URLs choose the format by filename.
 
 ## Caching
 
