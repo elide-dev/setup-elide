@@ -1035,7 +1035,7 @@ echo '${signed()}'
 import { Verifier } from '@sigstore/verify'
 import releaseBundle from './fixtures/elide-v1.6.4.json'
 
-describe('GitHub release verification without gh', () => {
+describe('GitHub API verification and CLI compatibility', () => {
   const tag = 'v1.6.4'
   const sha = '6d9a79f3b56d2415b142745dadd0666ef2bf3f1d'
   const originalPath = process.env.PATH
@@ -1074,6 +1074,80 @@ describe('GitHub release verification without gh', () => {
     globalThis.fetch = originalFetch
   })
 
+  async function runnerCli(script: string) {
+    const dir = await mkdtemp(join(tmpdir(), 'setup-elide-cli-'))
+    process.env.PATH = dir
+    await writeFile(join(dir, 'gh'), '#!/bin/sh\n' + script + '\n', {
+      mode: 0o755
+    })
+    return dir
+  }
+  for (const reason of [
+    'unknown flag: --format',
+    'unknown command "verify" for "gh release"'
+  ]) {
+    it('verifies via Sigstore when gh reports ' + reason, async () => {
+      const dir = await runnerCli(`echo '${reason}' >&2; exit 1`)
+      try {
+        const digests = await verifyRelease(tag, 'test')
+        expect(digests.has('elide.linux-amd64.tgz')).toBe(true)
+        expect(api).toHaveBeenCalledTimes(2)
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    })
+  }
+  it('uses the API directly when requested even with gh installed', async () => {
+    const dir = await runnerCli('exit 42')
+    try {
+      expect((await verifyRelease(tag, 'test', 'api')).size).toBeGreaterThan(0)
+      expect(api).toHaveBeenCalledTimes(2)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+  for (const [reason, hint] of [
+    ['HTTP 403', 'denied access'],
+    ['dial tcp', 'network access'],
+    ['invalid signature', 'gh release verify failed'],
+    ['invalid signature\nunknown flag: --format\n', 'gh release verify failed']
+  ]) {
+    it('keeps ' + reason + ' fatal and omits signed URLs', async () => {
+      const dir = await runnerCli(
+        `echo '${reason}: https://example.org/?sig=redact-me' >&2; exit 1`
+      )
+      try {
+        const error = await verifyRelease(tag, 'test').catch(e => e)
+        expect(error.message).toContain(hint)
+        expect(error.message).not.toContain('redact-me')
+        expect(api).not.toHaveBeenCalled()
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    })
+  }
+  it('rejects malformed JSON without leaking CLI output', async () => {
+    const dir = await runnerCli('echo "redact-me"')
+    try {
+      await expect(verifyRelease(tag, 'test')).rejects.toThrow(
+        /^Invalid JSON from gh release verify$/
+      )
+      expect(api).not.toHaveBeenCalled()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+  it('does not fall back on invalid output from a successful CLI', async () => {
+    const dir = await runnerCli('echo "{}"')
+    try {
+      await expect(verifyRelease(tag, 'test')).rejects.toThrow(
+        'Unexpected release attestation'
+      )
+      expect(api).not.toHaveBeenCalled()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
   it('authenticates a real release and returns its signed asset digests', async () => {
     const result = await verifyRelease(tag, 'test')
     expect(api).toHaveBeenCalledTimes(2)

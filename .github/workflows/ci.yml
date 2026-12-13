@@ -122,6 +122,12 @@ jobs:
           - name: linux-amd64 (archive)
             runner: ubuntu-latest
             installer: archive
+          - name: linux-amd64 (restricted egress)
+            runner: ubuntu-latest
+            installer: archive
+            version: '1.6.4'
+            verify: 'true'
+            verifier: api
           - name: linux-amd64 (xz)
             runner: ubuntu-latest
             installer: archive
@@ -178,7 +184,11 @@ jobs:
       - name: Harden Runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: ${{ matrix.verifier == 'api' && 'block' || 'audit' }}
+          allowed-endpoints: |
+            api.github.com:443
+            github.com:443
+            release-assets.githubusercontent.com:443
 
       - name: "Setup: Checkout"
         id: checkout
@@ -193,6 +203,7 @@ jobs:
           compression: ${{ matrix.compression || 'auto' }}
           components: ${{ matrix.components || '' }}
           verify: ${{ matrix.verify || 'auto' }}
+          verifier: ${{ matrix.verifier || 'auto' }}
           telemetry: false
 
       - name: "Test: Verify Installation"

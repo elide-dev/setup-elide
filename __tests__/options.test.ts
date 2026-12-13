@@ -4,6 +4,7 @@ import buildOptions, {
   parseComponents,
   parseCompression,
   parseVerification,
+  parseVerifier,
   normalizeChannel,
   normalizeOs,
   normalizeInstaller,
@@ -156,6 +157,9 @@ describe('components and verification', () => {
     expect(() => parseCompression('zstd')).toThrow('compression')
   })
   it('rejects ambiguous verification settings', () => {
+    expect(parseVerifier('')).toBe('auto')
+    expect(parseVerifier('API')).toBe('api')
+    expect(() => parseVerifier('none')).toThrow('verifier')
     expect(parseVerification('')).toBe('auto')
     expect(parseVerification('TRUE')).toBe('true')
     expect(parseVerification('false')).toBe('false')

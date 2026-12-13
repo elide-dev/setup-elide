@@ -11,6 +11,7 @@ export enum OptionName {
   COMPONENTS = 'components',
   COMPRESSION = 'compression',
   VERIFY = 'verify',
+  VERIFIER = 'verifier',
   OS = 'os',
   ARCH = 'arch',
   EXPORT_PATH = 'export_path',
@@ -27,6 +28,7 @@ export enum OptionName {
 const supportedComponents = ['python'] as const
 export type Component = (typeof supportedComponents)[number]
 export type Compression = 'auto' | 'gzip' | 'xz'
+export type ReleaseVerifier = 'auto' | 'api'
 export type Verification = 'auto' | 'true' | 'false'
 
 export function parseComponents(input: string): Component[] {
@@ -48,6 +50,12 @@ export function parseCompression(input: string): Compression {
   const value = input.trim().toLowerCase() || 'auto'
   if (value === 'auto' || value === 'gzip' || value === 'xz') return value
   throw new Error('compression must be auto, gzip, or xz')
+}
+
+export function parseVerifier(input: string): ReleaseVerifier {
+  const value = input.trim().toLowerCase() || 'auto'
+  if (value === 'auto' || value === 'api') return value
+  throw new Error('verifier must be auto or api')
 }
 
 export function parseVerification(input: string): Verification {
@@ -72,6 +80,7 @@ export interface ElideSetupActionOptions {
   components: Component[]
   compression: Compression
   verify: Verification
+  verifier: ReleaseVerifier
 
   // Desired version of Elide; the special token `latest` resolves the latest version.
   version: string | 'latest'
@@ -139,6 +148,7 @@ export const defaults: ElideSetupActionOptions = {
   components: [],
   compression: 'auto',
   verify: 'auto',
+  verifier: 'auto',
   channel: 'release',
   installer: 'archive',
   telemetry: true,
@@ -330,6 +340,7 @@ export function buildOptionsFromInputs(): ElideSetupActionOptions {
     compression: parseCompression(core.getInput(OptionName.COMPRESSION)),
     components: parseComponents(core.getInput(OptionName.COMPONENTS)),
     verify: parseVerification(core.getInput(OptionName.VERIFY)),
+    verifier: parseVerifier(core.getInput(OptionName.VERIFIER)),
     version: stringInput(OptionName.VERSION, 'latest'),
     installer: normalizeInstaller(
       stringInput(OptionName.INSTALLER, 'archive') as string

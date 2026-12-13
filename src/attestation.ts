@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { promisify } from 'node:util'
 import { repository, verifyWithApi } from './sigstore'
+import type { ReleaseVerifier } from './options'
 
 const run = promisify(execFile)
 
@@ -10,7 +11,13 @@ type Subject = { name?: string; digest?: { sha256?: string } }
 
 // Only consume the verified statement, never the unverified bundle payload.
 export function releaseDigests(json: string, tag: string): Map<string, string> {
-  return statementDigests(JSON.parse(json)?.verificationResult?.statement, tag)
+  let statement
+  try {
+    statement = JSON.parse(json)?.verificationResult?.statement
+  } catch {
+    throw new Error('Invalid JSON from gh release verify')
+  }
+  return statementDigests(statement, tag)
 }
 
 function statementDigests(
@@ -47,10 +54,19 @@ function statementDigests(
 }
 
 // Verify once per release, in parallel with the archive transfers.
-export async function verifyRelease(tag: string, token?: string) {
+export async function verifyRelease(
+  tag: string,
+  token?: string,
+  verifier: ReleaseVerifier = 'auto'
+) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9.+_-]*$/.test(tag)) {
     throw new Error('Invalid release tag')
   }
+  const viaApi = async () =>
+    statementDigests(await verifyWithApi(tag, token), tag)
+  if (verifier === 'api') return viaApi()
+
+  let output: string
   try {
     const { stdout } = await run(
       'gh',
@@ -67,23 +83,39 @@ export async function verifyRelease(tag: string, token?: string) {
         env: {
           ...process.env,
           ...(token && { GH_TOKEN: token }),
+          GH_NO_UPDATE_NOTIFIER: '1',
           GH_PROMPT_DISABLED: '1'
         },
         timeout: 60000,
         maxBuffer: 8 * 1024 * 1024
       }
     )
-    return releaseDigests(stdout, tag)
+    output = stdout
   } catch (error) {
-    // An installed CLI rejecting an attestation is final.
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return statementDigests(await verifyWithApi(tag, token), tag)
+    const { code, stderr = '' } = error as NodeJS.ErrnoException & {
+      stderr?: string
     }
-    throw new Error(
-      `Cannot verify GitHub release ${tag}. Check that gh supports release verify and the token can read the release.`,
-      { cause: error }
-    )
+    // Older gh versions parse --format before reporting the missing verify command.
+    // Never retry a rejected signature, an authentication failure or malformed output.
+    if (
+      code === 'ENOENT' ||
+      /^(?:unknown flag: --format|unknown command "verify" for "gh release")(?:\r?\n|$)/.test(
+        stderr
+      )
+    ) {
+      return viaApi()
+    }
+    // CLI diagnostics can contain signed download URLs. Only surface fixed hints.
+    const reason = /HTTP (?:401|403)|authentication required/i.test(stderr)
+      ? 'GitHub denied access. Check the token and API rate limits.'
+      : /timeout|dial tcp|no such host|x509:/i.test(stderr)
+        ? 'Check network access to the GitHub CLI verification endpoints.'
+        : 'gh release verify failed. Run the command on the runner to inspect the failure.'
+    throw new Error(`Cannot verify GitHub release ${tag}. ${reason}`, {
+      cause: error
+    })
   }
+  return releaseDigests(output, tag)
 }
 
 export async function sha256(file: string): Promise<string> {

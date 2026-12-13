@@ -141,7 +141,9 @@ async function downloadArchives(
   // Wait for all writes before cleaning up, even if a transfer or verification fails.
   const results = await Promise.allSettled([
     verified
-      ? withSpan('attestation', () => verifyRelease(tag, options.token))
+      ? withSpan('attestation', () =>
+          verifyRelease(tag, options.token, options.verifier)
+        )
       : undefined,
     ...downloads
   ] as const)

@@ -31,6 +31,11 @@ inputs:
     required: false
     default: 'auto'
 
+  verifier:
+    description: 'Release verifier (auto prefers gh, api uses the built-in Sigstore verifier)'
+    required: false
+    default: 'auto'
+
   os:
     description: 'OS'
     required: false
