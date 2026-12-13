@@ -83,6 +83,34 @@ jobs:
             --config-file=codecov-bundle.json
         continue-on-error: true
 
+  test-no-gh:
+    name: "Test: Verified archive without GitHub CLI"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    container: node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check runner has no gh
+        run: |
+          if command -v gh; then exit 1; fi
+      - name: "Setup: Elide"
+        id: install
+        uses: ./
+        with:
+          version: '1.6.4'
+          verify: 'true'
+          export_path: elide-only
+          telemetry: false
+      - name: Verify signature, executable and isolated PATH
+        run: |
+          test "${{ steps.install.outputs.verified }}" = true
+          test "${{ steps.install.outputs.cached }}" = false
+          test "$(ls -A "$(dirname "$(command -v elide)")")" = elide
+          elide --version | grep -F '1.6.4'
+
   test-action:
     name: "Test: ${{ matrix.name }}"
     runs-on: ${{ matrix.runner }}

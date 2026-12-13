@@ -53,7 +53,7 @@ inputs:
     required: false
 
   export_path:
-    description: 'Export to Path'
+    description: 'Add tools to PATH (true, false, or elide-only to isolate the Unix executable)'
     required: false
     default: 'true'
 

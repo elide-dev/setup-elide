@@ -42,7 +42,9 @@ The archive installer downloads the base runtime and Python overlay concurrently
 - `'true'` requires an immutable release from `elide-dev/elide`. It rejects custom URLs, non-archive installers, and `version: local`. It bypasses existing binaries on `PATH`.
 - `'false'` opts out of attestation verification.
 
-Verification needs a GitHub CLI with [`gh release verify`](https://cli.github.com/manual/gh_release_verify) and a token that can read the public release. The action passes its `token` input to the CLI. It checks the signed release statement's repository, tag, and SHA-256 digest for each exact asset name. This authenticates release membership. It does not certify the build workflow or the contents of a previously populated runner cache.
+The action uses [`gh release verify`](https://cli.github.com/manual/gh_release_verify) when GitHub CLI is installed. If the CLI is absent, the action queries GitHub's API for the tag and release attestation. It uses Sigstore to verify the signature, GitHub release signer, certificate chain and signed timestamp against bundled GitHub trust material. A failed CLI check stops installation.
+
+Both paths check the signed release statement's repository, tag, and SHA-256 digest for each exact asset name before extraction. This authenticates release membership. It does not certify the build workflow or the contents of a previously populated runner cache.
 
 ## Usage Examples
 
@@ -115,7 +117,7 @@ Verification needs a GitHub CLI with [`gh release verify`](https://cli.github.co
 | `arch` | `string` | _(auto)_ | Target architecture override |
 | `install_path` | `string` | _(automatic)_ | Custom directory for extraction. Use an empty directory for GitHub release archives. |
 | `force` | `boolean` | `false` | Force installation even if Elide is already installed |
-| `export_path` | `boolean` | `true` | Add Elide to the `PATH` |
+| `export_path` | `true`, `false`, `elide-only` | `true` | Use `elide-only` on Unix to expose just `elide` without shadowing host tools like `cc`. Windows keeps the full bin directory when enabled. |
 | `no_cache` | `boolean` | `false` | Disable the GitHub Actions tool cache |
 | `telemetry` | `boolean` | `true` | Enable anonymous error telemetry ([details](#telemetry)) |
 | `token` | `string` | `${{ github.token }}` | GitHub token for API requests |

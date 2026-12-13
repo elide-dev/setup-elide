@@ -1028,3 +1028,96 @@ echo '${signed()}'
     ).rejects.toThrow('No recent nightly')
   })
 })
+
+// Public, signed Sigstore bundle for github.com/elide-dev/elide/releases/tag/v1.6.4.
+// Keep the original signature and timestamp so these tests exercise real cryptography.
+import releaseBundle from './fixtures/elide-v1.6.4.json'
+
+describe('GitHub release verification without gh', () => {
+  const tag = 'v1.6.4'
+  const sha = '6d9a79f3b56d2415b142745dadd0666ef2bf3f1d'
+  const originalPath = process.env.PATH
+  const originalFetch = globalThis.fetch
+  let bundle: typeof releaseBundle
+  let ref: string
+  let copies: number
+  const api = jest.fn(async (url: string, init: RequestInit) => {
+    expect(init.redirect).toBe('error')
+    expect(init.headers).toMatchObject({ Authorization: 'Bearer test' })
+    const repo = 'https://api.github.com/repos/elide-dev/elide/'
+    if (url === repo + 'git/ref/tags%2F' + tag) {
+      return Response.json({ ref: 'refs/tags/' + tag, object: { sha: ref } })
+    }
+    expect(url).toBe(
+      repo + 'attestations/sha1:' + ref + '?per_page=100&predicate_type=release'
+    )
+    return Response.json({
+      attestations: Array(copies).fill({
+        initiator: 'github',
+        repository_id: 506113888,
+        bundle
+      })
+    })
+  })
+  beforeEach(() => {
+    bundle = structuredClone(releaseBundle)
+    ref = sha
+    copies = 1
+    process.env.PATH = '/nonexistent'
+    api.mockClear()
+    globalThis.fetch = api as unknown as typeof fetch
+  })
+  afterEach(() => {
+    process.env.PATH = originalPath
+    globalThis.fetch = originalFetch
+  })
+
+  it('authenticates a real release and returns its signed asset digests', async () => {
+    const result = await verifyRelease(tag, 'test')
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(result.get('elide.linux-amd64.tgz')).toBe(
+      'daaf0e1db5b18ba0bfbb8193bbb2c2cb0f730a944e63fc19161fcf440d4339a1'
+    )
+    expect(result.has('elide.python.linux-amd64.tgz')).toBe(true)
+  })
+  it('rejects a changed signed payload', async () => {
+    const env = bundle.dsseEnvelope
+    const payload = Buffer.from(env.payload, 'base64').toString()
+    env.payload = Buffer.from(
+      payload.replace('linux-amd64', 'linux-other')
+    ).toString('base64')
+    await expect(verifyRelease(tag, 'test')).rejects.toThrow()
+  })
+  it('rejects a missing timestamp', async () => {
+    bundle.verificationMaterial.timestampVerificationData.rfc3161Timestamps = []
+    await expect(verifyRelease(tag, 'test')).rejects.toThrow()
+  })
+  it('rejects a corrupted signature', async () => {
+    bundle.dsseEnvelope.signatures[0].sig = 'AAAA'
+    await expect(verifyRelease(tag, 'test')).rejects.toThrow()
+  })
+  it('rejects a substituted certificate', async () => {
+    bundle.verificationMaterial.certificate.rawBytes = 'AAAA'
+    await expect(verifyRelease(tag, 'test')).rejects.toThrow()
+  })
+  it('rejects a signed release replayed for a different ref', async () => {
+    ref = 'a'.repeat(40)
+    await expect(verifyRelease(tag, 'test')).rejects.toThrow(
+      'signed release ref'
+    )
+  })
+  it('rejects duplicate release claims', async () => {
+    copies = 2
+    await expect(verifyRelease(tag, 'test')).rejects.toThrow('ambiguous')
+  })
+  it('rejects an empty list of attestations', async () => {
+    copies = 0
+    await expect(verifyRelease(tag, 'test')).rejects.toThrow(
+      'No signed GitHub release'
+    )
+  })
+  it('fails closed on an API error', async () => {
+    api.mockResolvedValueOnce(new Response('', { status: 403 }))
+    await expect(verifyRelease(tag, 'test')).rejects.toThrow('HTTP 403')
+  })
+})

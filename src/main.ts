@@ -1,5 +1,7 @@
 import * as core from '@actions/core'
-import { sep } from 'node:path'
+import { join, resolve, sep } from 'node:path'
+import { mkdtemp, symlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import * as io from '@actions/io'
 import { elideInfo, obtainVersion } from './command'
 import {
@@ -325,7 +327,20 @@ export async function run(
               )
             }
 
-            if (effectiveOptions.export_path) core.addPath(release.elideBin)
+            if (
+              effectiveOptions.export_path === 'elide-only' &&
+              process.platform !== 'win32'
+            ) {
+              // Keep the host compiler and package managers ahead of bundled shims.
+              const bin = await mkdtemp(
+                join(process.env.RUNNER_TEMP || tmpdir(), 'elide-bin-')
+              )
+              await symlink(resolve(release.elidePath), join(bin, 'elide'))
+              core.addPath(bin)
+            } else if (effectiveOptions.export_path) {
+              core.addPath(release.elideBin)
+            }
+            core.info(`elide --version → ${ver}`)
             return ver
           })
       )

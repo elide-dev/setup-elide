@@ -2,15 +2,25 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { promisify } from 'node:util'
+import { repository, verifyWithApi } from './sigstore'
 
-const repository = 'elide-dev/elide'
 const run = promisify(execFile)
 
 type Subject = { name?: string; digest?: { sha256?: string } }
 
 // Only consume the verified statement, never the unverified bundle payload.
 export function releaseDigests(json: string, tag: string): Map<string, string> {
-  const statement = JSON.parse(json)?.verificationResult?.statement
+  return statementDigests(JSON.parse(json)?.verificationResult?.statement, tag)
+}
+
+function statementDigests(
+  statement: {
+    predicateType?: string
+    predicate?: { repository?: string; tag?: string }
+    subject?: Subject[]
+  },
+  tag: string
+): Map<string, string> {
   if (
     statement?.predicateType !==
       'https://in-toto.io/attestation/release/v0.2' ||
@@ -22,7 +32,7 @@ export function releaseDigests(json: string, tag: string): Map<string, string> {
   }
 
   const digests = new Map<string, string>()
-  for (const { name, digest } of statement.subject as Subject[]) {
+  for (const { name, digest } of statement.subject) {
     if (!name) continue
     if (
       digests.has(name) ||
@@ -41,36 +51,39 @@ export async function verifyRelease(tag: string, token?: string) {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9.+_-]*$/.test(tag)) {
     throw new Error('Invalid release tag')
   }
-  const { stdout } = await run(
-    'gh',
-    [
-      'release',
-      'verify',
-      tag,
-      '--repo',
-      `github.com/${repository}`,
-      '--format',
-      'json'
-    ],
-    {
-      env: {
-        ...process.env,
-        ...(token && { GH_TOKEN: token }),
-        GH_PROMPT_DISABLED: '1'
-      },
-      timeout: 60000,
-      maxBuffer: 8 * 1024 * 1024
+  try {
+    const { stdout } = await run(
+      'gh',
+      [
+        'release',
+        'verify',
+        tag,
+        '--repo',
+        `github.com/${repository}`,
+        '--format',
+        'json'
+      ],
+      {
+        env: {
+          ...process.env,
+          ...(token && { GH_TOKEN: token }),
+          GH_PROMPT_DISABLED: '1'
+        },
+        timeout: 60000,
+        maxBuffer: 8 * 1024 * 1024
+      }
+    )
+    return releaseDigests(stdout, tag)
+  } catch (error) {
+    // An installed CLI rejecting an attestation is final.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return statementDigests(await verifyWithApi(tag, token), tag)
     }
-  ).catch((error: NodeJS.ErrnoException) => {
-    const reason =
-      error.code === 'ENOENT'
-        ? 'Install GitHub CLI (gh) first.'
-        : 'Check that gh supports release verify and the token can read the release.'
-    throw new Error(`Cannot verify GitHub release ${tag}. ${reason}`, {
-      cause: error
-    })
-  })
-  return releaseDigests(stdout, tag)
+    throw new Error(
+      `Cannot verify GitHub release ${tag}. Check that gh supports release verify and the token can read the release.`,
+      { cause: error }
+    )
+  }
 }
 
 export async function sha256(file: string): Promise<string> {

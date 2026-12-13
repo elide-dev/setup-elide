@@ -83,7 +83,7 @@ export interface ElideSetupActionOptions {
   installer: InstallerMethod
 
   // Whether to setup Elide on the PATH; defaults to `true`.
-  export_path: boolean
+  export_path: boolean | 'elide-only'
 
   // Desired OS for the downloaded binary. If not provided, the current OS is resolved.
   os: 'darwin' | 'windows' | 'linux'
@@ -344,7 +344,10 @@ export function buildOptionsFromInputs(): ElideSetupActionOptions {
       stringInput(OptionName.CHANNEL, defaults.channel) as string
     ),
     force: booleanInput(OptionName.FORCE, false),
-    export_path: booleanInput(OptionName.EXPORT_PATH, true),
+    export_path:
+      core.getInput(OptionName.EXPORT_PATH) === 'elide-only'
+        ? 'elide-only'
+        : booleanInput(OptionName.EXPORT_PATH, true),
     no_cache: booleanInput(OptionName.NO_CACHE, false),
     telemetry: booleanInput(OptionName.TELEMETRY, true),
     token: stringInput(OptionName.TOKEN, process.env.GITHUB_TOKEN),
