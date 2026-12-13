@@ -57,6 +57,8 @@ describe('telemetry', () => {
       expect.objectContaining({
         defaultIntegrations: false,
         environment: 'nightly',
+        traceLifecycle: 'static',
+        beforeSendTransaction: expect.any(Function),
         tracesSampleRate: 1.0
       })
     )

@@ -84,6 +84,8 @@ export function initTelemetry(
     defaultIntegrations: false,
     environment: options.channel,
     release: `setup-elide@${ACTION_VERSION}`,
+    // The transaction scrubber only runs when Sentry assembles the full trace.
+    traceLifecycle: 'static',
     tracesSampleRate: 1.0,
     beforeSend(event) {
       return scrubEvent(event)
