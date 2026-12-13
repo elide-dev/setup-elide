@@ -22,9 +22,9 @@ export async function extractTar(file: string, dest: string, xz: boolean) {
       env: { XZ_DEFAULTS: `-T${threads}`, ...process.env }
     })
   } else {
-    // Node's native inflate is faster than GNU gzip on Linux. Stream
-    // only after checking the complete compressed archive against the attestation.
-    const tar = run('tar', ['-x', ...flags, '-'])
+    // Keep tar reading until EOF (-i). Stopping at the first zero blocks
+    // can close stdin while gunzip is still writing the final record.
+    const tar = run('tar', ['-xi', ...flags, '-'])
     const stream = pipeline(
       createReadStream(file, { highWaterMark: 1024 * 1024 }),
       createGunzip({ chunkSize: 256 * 1024 }),

@@ -340,6 +340,10 @@ describe('streaming tar extraction', () => {
       execFileSync('tar', ['-czf', file, '-C', dir, './test.txt'])
       await extractTar(file, dest, false)
       expect(await readFile(join(dest, 'test.txt'), 'utf8')).toBe('ok')
+      // The tar payload may be complete even though gzip's trailer is missing.
+      const compressed = await readFile(file)
+      await writeFile(file, compressed.subarray(0, -8))
+      await expect(extractTar(file, dest, false)).rejects.toThrow()
       await writeFile(file, 'corrupt gzip')
       await expect(extractTar(file, dest, false)).rejects.toThrow()
       await expect(extractTar(file, dest, true)).rejects.toThrow()
