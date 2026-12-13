@@ -1,9 +1,8 @@
-import { describe, it, expect, beforeEach, mock } from 'bun:test'
+import { describe, it, expect, beforeEach, afterAll, spyOn } from 'bun:test'
+import * as fs from 'node:fs/promises'
 
-const mockAccess = mock(() => Promise.resolve())
-mock.module('node:fs/promises', () => ({
-  access: mockAccess
-}))
+const mockAccess = spyOn(fs, 'access')
+afterAll(() => mockAccess.mockRestore())
 
 const { isDebianLike, isRpmBased } = await import('../src/platform')
 
