@@ -8,6 +8,8 @@ import * as core from '@actions/core'
 export enum OptionName {
   VERSION = 'version',
   CHANNEL = 'channel',
+  COMPONENTS = 'components',
+  VERIFY = 'verify',
   OS = 'os',
   ARCH = 'arch',
   EXPORT_PATH = 'export_path',
@@ -21,9 +23,31 @@ export enum OptionName {
   TELEMETRY = 'telemetry'
 }
 
-/**
- * Recognized release channels.
- */
+const supportedComponents = ['python'] as const
+export type Component = (typeof supportedComponents)[number]
+export type Verification = 'auto' | 'true' | 'false'
+
+export function parseComponents(input: string): Component[] {
+  const names = input
+    .split(/[,\r\n]/)
+    .map(name => name.trim().toLowerCase())
+    .filter(Boolean)
+  for (const name of names) {
+    if (!supportedComponents.some(component => component === name)) {
+      throw new Error(
+        `Unknown component "${name}". Supported components: ${supportedComponents.join(', ')}`
+      )
+    }
+  }
+  return supportedComponents.filter(name => names.includes(name))
+}
+
+export function parseVerification(input: string): Verification {
+  const value = input.trim().toLowerCase() || 'auto'
+  if (value === 'auto' || value === 'true' || value === 'false') return value
+  throw new Error('verify must be auto, true, or false')
+}
+
 export type ElideChannel = 'nightly' | 'preview' | 'release'
 
 /**
@@ -37,6 +61,9 @@ export type InstallerMethod =
  * defaults are applied.
  */
 export interface ElideSetupActionOptions {
+  components: Component[]
+  verify: Verification
+
   // Desired version of Elide; the special token `latest` resolves the latest version.
   version: string | 'latest'
 
@@ -100,6 +127,8 @@ const defaultTargetPath =
  */
 export const defaults: ElideSetupActionOptions = {
   version: 'latest',
+  components: [],
+  verify: 'auto',
   channel: 'release',
   installer: 'archive',
   telemetry: true,
@@ -241,13 +270,19 @@ export default function buildOptions(
   return {
     ...defaults,
     ...opts,
+    components: parseComponents((opts?.components ?? []).join(',')),
     // force-normalize the OS and arch
     os: normalizeOs(opts?.os || defaults.os),
     arch: normalizeArch(opts?.arch || defaults.arch)
   } satisfies ElideSetupActionOptions
 }
 
-const SENSITIVE_INPUT_NAMES = new Set([OptionName.TOKEN, 'secret', 'password'])
+const SENSITIVE_INPUT_NAMES = new Set([
+  OptionName.TOKEN,
+  OptionName.CUSTOM_URL,
+  'secret',
+  'password'
+])
 
 function isSensitiveInput(name: string): boolean {
   return (
@@ -282,6 +317,8 @@ function booleanInput(name: string, defaultValue: boolean): boolean {
  */
 export function buildOptionsFromInputs(): ElideSetupActionOptions {
   return buildOptions({
+    components: parseComponents(core.getInput(OptionName.COMPONENTS)),
+    verify: parseVerification(core.getInput(OptionName.VERIFY)),
     version: stringInput(OptionName.VERSION, 'latest'),
     installer: normalizeInstaller(
       stringInput(OptionName.INSTALLER, 'archive') as string

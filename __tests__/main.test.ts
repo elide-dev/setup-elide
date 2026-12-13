@@ -18,7 +18,7 @@ const addPathMock = jest.fn()
 const groupMock = jest.fn(async (_name: string, fn: () => Promise<any>) => fn())
 const summaryMock = {
   addHeading: jest.fn().mockReturnThis(),
-  addTable: jest.fn().mockReturnThis(),
+  addDetails: jest.fn().mockReturnThis(),
   addCodeBlock: jest.fn().mockReturnThis(),
   addLink: jest.fn().mockReturnThis(),
   write: jest.fn().mockResolvedValue(undefined)
@@ -65,9 +65,9 @@ mock.module('@actions/core', () => ({
 }))
 mock.module('@actions/tool-cache', () => ({
   downloadTool: downloadToolMock,
-  extractTar: jest.fn(),
-  extractZip: jest.fn(),
-  cacheDir: jest.fn(),
+  extractTar: jest.fn().mockResolvedValue('/mock'),
+  extractZip: jest.fn().mockResolvedValue('/mock'),
+  cacheDir: jest.fn().mockResolvedValue('/mock'),
   find: jest.fn()
 }))
 mock.module('../src/command', () => ({
@@ -198,7 +198,7 @@ describe('action', () => {
     recordMetricMock.mockClear()
     logEventMock.mockClear()
     summaryMock.addHeading.mockClear()
-    summaryMock.addTable.mockClear()
+    summaryMock.addDetails.mockClear()
     summaryMock.write.mockClear()
     summaryMock.addCodeBlock.mockClear()
     summaryMock.addLink.mockClear()
@@ -227,6 +227,8 @@ describe('action', () => {
     setupMocks()
     await main.run()
     expect(setFailedMock).not.toHaveBeenCalled()
+    expect(getInputMock).toHaveBeenCalledWith(OptionName.COMPONENTS)
+    expect(getInputMock).toHaveBeenCalledWith(OptionName.VERIFY)
     expect(getInputMock).toHaveBeenCalledWith(OptionName.CHANNEL)
     expect(initTelemetryMock).toHaveBeenCalledWith(
       true,
@@ -350,7 +352,14 @@ describe('action', () => {
   it('should write job summary on success', async () => {
     setupMocks()
     await main.run({ force: true, installer: 'shell' })
-    expect(summaryMock.addHeading).toHaveBeenCalledWith('Elide Installed', 2)
+    expect(summaryMock.addHeading).toHaveBeenCalledWith(
+      expect.stringContaining('⚡ Elide 1.0.0'),
+      3
+    )
+    expect(summaryMock.addDetails).toHaveBeenCalledWith(
+      '🔍 Installation details',
+      expect.stringContaining('Release attestation')
+    )
     expect(summaryMock.write).toHaveBeenCalled()
   })
 
@@ -390,6 +399,27 @@ describe('action', () => {
     expect(setOutputMock).toHaveBeenCalledWith(
       ActionOutputName.INSTALLER,
       'archive'
+    )
+  })
+
+  it('rejects unsupported verification and component requests before running any programs', async () => {
+    for (const opts of [
+      { verify: 'true', installer: 'shell' },
+      { components: ['python'], custom_url: 'https://example.org/a.tgz' },
+      { components: ['python'], version: 'local' }
+    ] as const) {
+      await main.run(opts)
+    }
+    expect(setFailedMock).toHaveBeenCalledTimes(3)
+    expect(downloadToolMock).not.toHaveBeenCalled()
+    expect(obtainVersionMock).not.toHaveBeenCalled()
+  })
+
+  it('never satisfies required verification from PATH', async () => {
+    await main.run({ version: '1.0.0', verify: 'true' })
+    expect(obtainVersionMock).not.toHaveBeenCalled()
+    expect(setFailedMock).toHaveBeenCalledWith(
+      expect.stringContaining('Cannot verify')
     )
   })
 
@@ -483,7 +513,14 @@ describe('action', () => {
   it('should gracefully handle post-install info failure', async () => {
     setupMocks()
     elideInfoMock.mockRejectedValueOnce(new Error('info boom'))
-    await main.run({ force: true, installer: 'shell' })
+    const debug = process.env.RUNNER_DEBUG
+    try {
+      process.env.RUNNER_DEBUG = '1'
+      await main.run({ force: true, installer: 'shell' })
+    } finally {
+      if (debug === undefined) delete process.env.RUNNER_DEBUG
+      else process.env.RUNNER_DEBUG = debug
+    }
     expect(setFailedMock).not.toHaveBeenCalled()
     expect(debugMock).toHaveBeenCalledWith(
       expect.stringContaining('Post-install info failed; proceeding anyway')

@@ -3,10 +3,8 @@ import { Octokit } from 'octokit'
 import * as toolCache from '@actions/tool-cache'
 import * as github from '@actions/github'
 import type { ElideSetupActionOptions } from './options'
-import { obtainVersion } from './command'
-import { which, mv } from '@actions/io'
-import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { which } from '@actions/io'
+import { cachedRelease, installArchives, installed, unpack } from './archives'
 
 const downloadBase = 'https://elide.zip'
 
@@ -84,7 +82,8 @@ export type ElideVersionInfo = {
   // Whether this version is resolved (`false`) or user-provided (`true`).
   userProvided: boolean
 
-  // Release assets, if resolved via the GitHub API (nightly/build-metadata tags only).
+  // GitHub reports whether a release is immutable and lists the available assets.
+  immutable?: boolean
   assets?: ReleaseAsset[]
 }
 
@@ -119,6 +118,7 @@ export type ElideRelease = {
   elideBin: string
 
   // Whether this release was served from the tool cache.
+  verified?: boolean
   cached?: boolean
 
   // Deferred cleanup or after-action method.
@@ -269,103 +269,27 @@ export async function buildDownloadUrl(
   }
 }
 
-/**
- * Unpack a release archive.
- *
- * @param archive Path to the archive.
- * @param elideHome Unpack target.
- * @param archiveType Type of archive to unpack.
- * @param resolvedVersion Actual version (not a symbolic version)
- * @param options Options which apply to this action run.
- * @return Path to the unpacked release.
- */
-async function unpackRelease(
-  archive: string,
-  elideHome: string,
-  archiveType: ArchiveType,
-  resolvedVersion: string,
-  options: ElideSetupActionOptions
-): Promise<string> {
-  let target: string
-  try {
-    if (options.os === ElideOS.WINDOWS) {
-      core.debug(
-        `Extracting as zip on Windows, from: ${archive}, to: ${elideHome}`
-      )
-      target = await toolCache.extractZip(archive, elideHome)
-    } else {
-      const tarArchive = `${archive}.tar`
+type GitHubRelease = {
+  tag_name: string
+  name?: string | null
+  immutable?: boolean
+  assets?: { name: string; browser_download_url: string }[]
+}
 
-      switch (archiveType) {
-        // extract as zip
-        case ArchiveType.ZIP:
-          core.debug(
-            `Extracting as zip on Unix or Linux, from: ${archive}, to: ${elideHome}`
-          )
-          target = await toolCache.extractZip(archive, elideHome)
-          break
-
-        // extract as tgz
-        case ArchiveType.GZIP:
-          core.debug(
-            `Extracting as tgz on Unix or Linux, from: ${archive}, to: ${elideHome}`
-          )
-          target = await toolCache.extractTar(archive, elideHome, [
-            'xz',
-            '--strip-components=1'
-          ])
-          break
-
-        // extract as txz
-        case ArchiveType.TXZ:
-          {
-            core.debug(
-              `Extracting as txz on Unix or Linux, from: ${archive}, to: ${elideHome}`
-            )
-            const xzTool = await which('xz')
-            if (!xzTool) {
-              throw new Error('xz command not found, please install xz-utils')
-            }
-            core.debug(`xz command found at: ${xzTool}`)
-
-            // xz is moody about archive names. so rename it.
-            const xzArchive = `${tarArchive}.xz`
-            await mv(archive, xzArchive, { force: false })
-
-            // check if the archive exists
-            if (!existsSync(xzArchive)) {
-              throw new Error(
-                `Archive not found (renaming failed?): ${xzArchive} (renamed)`
-              )
-            }
-
-            // unpack using xz first; we pass `-v` for verbose and `-d` to decompress
-            const xzRun = spawnSync(xzTool, ['-v', '-d', xzArchive], {
-              encoding: 'utf-8'
-            })
-            if (xzRun.status !== 0) {
-              console.log('XZ output: ', xzRun.stdout)
-              console.error('XZ error output: ', xzRun.stderr)
-              throw new Error(`xz extraction failed: ${xzRun.stderr}`)
-            }
-            core.debug(`XZ extraction completed: ${xzRun.status}`)
-          }
-
-          // now extract the tarball
-          target = await toolCache.extractTar(tarArchive, elideHome, [
-            'x',
-            '--strip-components=1'
-          ])
-          break
-      }
-    }
-  } catch (err) {
-    core.warning(`Failed to extract Elide release: ${err}`)
-    target = elideHome
+function releaseInfo(
+  data: GitHubRelease,
+  userProvided: boolean
+): ElideVersionInfo {
+  return {
+    tag_name: data.tag_name,
+    name: data.name || undefined,
+    userProvided,
+    immutable: data.immutable,
+    assets: data.assets?.map(asset => ({
+      name: asset.name,
+      url: asset.browser_download_url
+    }))
   }
-
-  core.debug(`Elide release ${resolvedVersion} extracted at ${target}`)
-  return target
 }
 
 const MAX_RETRIES = 3
@@ -377,7 +301,8 @@ const RETRY_DELAY_MS = 1000
  * @param token GitHub token active for this workflow step.
  */
 export async function resolveLatestVersion(
-  token?: string
+  token?: string,
+  channel: ElideSetupActionOptions['channel'] = 'release'
 ): Promise<ElideVersionInfo> {
   if (!token) {
     core.warning(
@@ -390,24 +315,34 @@ export async function resolveLatestVersion(
   let lastError: Error | undefined
   for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
     try {
-      const latest = await octokit.request(
-        'GET /repos/{owner}/{repo}/releases/latest',
-        {
-          owner: 'elide-dev',
-          repo: 'elide',
-          headers: GITHUB_DEFAULT_HEADERS
-        }
+      const params = {
+        owner: 'elide-dev',
+        repo: 'elide',
+        headers: GITHUB_DEFAULT_HEADERS
+      }
+      if (channel === 'release') {
+        const latest = await octokit.request(
+          'GET /repos/{owner}/{repo}/releases/latest',
+          params
+        )
+        return releaseInfo(latest.data, !!token)
+      }
+      // GitHub's latest endpoint only describes the stable channel.
+      const releases = await octokit.request(
+        'GET /repos/{owner}/{repo}/releases',
+        { ...params, per_page: 30 }
       )
-
-      if (!latest) {
-        throw new Error('Failed to fetch the latest Elide version')
-      }
-      const name = latest.data?.name || undefined
-      return {
-        name,
-        tag_name: latest.data.tag_name,
-        userProvided: !!token
-      }
+      const latest = releases.data.find(r => {
+        if (r.draft) return false
+        const nightly =
+          NIGHTLY_TAG_RE.test(r.tag_name) || BUILD_META_TAG_RE.test(r.tag_name)
+        return channel === 'nightly' ? nightly : !nightly && r.prerelease
+      })
+      if (!latest)
+        throw new Error(
+          `No recent ${channel} release found. Specify an exact version.`
+        )
+      return releaseInfo(latest, !!token)
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err))
       const isRateLimit =
@@ -434,21 +369,12 @@ export async function resolveLatestVersion(
   throw lastError!
 }
 
-/**
- * Resolve a nightly or build-metadata-tagged release by its exact tag, via the GitHub
- * Releases API. Used only for tags shaped like `nightly-<...>` or `<semver>+<build>`,
- * since the CDN does not reliably publish artifacts at those exact revision strings.
- *
- * Unlike `resolveLatestVersion`, this function never throws: on any failure (not-found,
- * transient error, exhausted retries) it falls back to a plain, asset-less version info
- * object so callers degrade gracefully to today's CDN-only download path.
- *
- * @param tag The exact tag to look up (e.g. "1.4.1+20260716" or "nightly-20260328").
- * @param token GitHub token active for this workflow step.
- */
+// A missing tag can still be a legacy CDN release. During verification,
+// transient failures must not be mistaken for an absent release.
 export async function resolveVersionByTag(
   tag: string,
-  token?: string
+  token?: string,
+  failOnError = false
 ): Promise<ElideVersionInfo> {
   if (!token) {
     core.warning(
@@ -470,17 +396,7 @@ export async function resolveVersionByTag(
         }
       )
 
-      const name = release.data?.name || undefined
-      const assets: ReleaseAsset[] = (release.data.assets ?? []).map(a => ({
-        name: a.name,
-        url: a.browser_download_url
-      }))
-      return {
-        tag_name: tag,
-        name,
-        userProvided: true,
-        assets
-      }
+      return releaseInfo(release.data, true)
     } catch (err) {
       const lastError = err instanceof Error ? err : new Error(String(err))
       const status = (err as { status?: number } | undefined)?.status
@@ -501,6 +417,7 @@ export async function resolveVersionByTag(
         )
         await new Promise(resolve => setTimeout(resolve, delay))
       } else {
+        if (failOnError) throw lastError
         core.warning(
           `Exhausted retries resolving tag '${tag}' via GitHub API; falling back to CDN. (${lastError.message})`,
           { title: 'GitHub API Resolution Failed' }
@@ -512,199 +429,110 @@ export async function resolveVersionByTag(
   return { tag_name: tag, userProvided: true }
 }
 
-/**
- * Conditionally download the desired version of Elide, or use a cached version, if available.
- *
- * @param version Resolved version info for the desired copy of Elide.
- * @param options Effective setup action options.
- * @param resolveAssets Optional lazy resolver for release assets (e.g. {@link resolveVersionByTag}).
- *   Invoked only on a cache miss, since a cache hit never needs release assets to build a download URL.
- */
-async function maybeDownload(
-  version: ElideVersionInfo,
+// Older CDN-only releases have no GitHub release attestation. Never use
+// these cache entries for a verified install or an overlay.
+async function downloadLegacy(
   options: ElideSetupActionOptions,
-  resolveAssets?: () => Promise<ElideVersionInfo>
-): Promise<ElideRelease> {
-  const sep = options.os === ElideOS.WINDOWS ? '\\' : '/'
-  const binName = options.os === ElideOS.WINDOWS ? 'elide.exe' : 'elide'
-  let targetBin = `${options.install_path}${sep}bin${sep}${binName}`
-
-  if (options.no_cache === true) {
-    console.info('Tool caching is disabled.')
-  }
-
-  // build resulting tarball path and resolved tool info
-  let elidePath = targetBin
-  let elideHome: string = process.env.ELIDE_HOME || options.install_path
-  let elidePathTarget = elideHome
-  let elideBin: string = `${elideHome}${sep}bin`
-  let elideDir: string | null = null
-  const cacheTool = `elide-${options.channel}`
-  const cacheVersion = toSemverCacheKey(version.tag_name)
-
-  try {
-    core.debug(
-      `Checking for cached tool 'elide' at version '${version.tag_name}' (cache key: ${cacheVersion})`
-    )
-    elideDir = toolCache.find(cacheTool, cacheVersion, options.arch)
-  } catch (err) {
-    core.debug(`Failed to locate Elide in tool cache: ${err}`)
-  }
-  if (options.no_cache !== true && elideDir) {
-    // we have an existing cached copy of elide
-    core.debug('Caching enabled and cached Elide release found; using it')
-    elidePath = `${elideDir}${sep}bin${sep}${binName}`
-    elidePathTarget = elideDir
-    elideBin = `${elideDir}${sep}bin`
+  version: ElideVersionInfo
+) {
+  const tool = `elide-${options.channel}`
+  const key = toSemverCacheKey(version.tag_name)
+  const cache =
+    !options.no_cache && /^[0-9]+\.[0-9]+\.[0-9]+(?:-[\w.-]+)?$/.test(key)
+  let home =
+    cache && !options.force ? toolCache.find(tool, key, options.arch) : ''
+  const cached = !!home
+  if (home) {
     core.info(`Using cached copy of Elide at version ${version.tag_name}`)
   } else {
-    if (options.no_cache) {
-      core.debug(
-        'Cache disabled; forcing a fetch of the specified Elide release'
-      )
-    } else {
-      core.debug('Cache enabled but no hit was found; downloading release')
-    }
-
-    // Only resolve release assets (a GitHub API round-trip) once we know
-    // we actually need to download — a cache hit never needs them.
-    if (resolveAssets) {
-      version = await resolveAssets()
-    }
     const { url, archiveType } = await buildDownloadUrl(options, version)
-
-    core.info(`Installing from URL: ${url} (type: ${archiveType})`)
-
-    // we do not have an existing copy; download it
-    let elideArchive: string | null = null
-    try {
-      elideArchive = await toolCache.downloadTool(url.toString())
-    } catch (err) {
-      core.error(`Failed to download Elide release: ${err}`)
-      if (err instanceof Error) core.setFailed(err)
-      throw err
-    }
-
-    core.debug(`Elide release downloaded to: ${elideArchive}`)
-
-    elideHome = await unpackRelease(
-      elideArchive,
-      elideHome,
-      archiveType,
-      version.tag_name,
-      options
-    )
-    elidePathTarget = elideHome
-
-    if (options.no_cache !== true) {
-      // cache the tool
-      const cachedPath = await toolCache.cacheDir(
-        elideHome,
-        cacheTool,
-        cacheVersion,
-        options.arch
-      )
-
-      elidePathTarget = cachedPath
-      elideBin = `${cachedPath}${sep}bin`
-      core.debug(`Elide release cached at: ${cachedPath}`)
-    } else {
-      core.debug('Tool caching is disabled; not caching downloaded release')
-    }
+    const file = await toolCache.downloadTool(url.toString())
+    home = await unpack(file, options.install_path, archiveType)
+    if (cache) home = await toolCache.cacheDir(home, tool, key, options.arch)
   }
-
-  const wasCached = !!(options.no_cache !== true && elideDir)
-  const result = {
-    version,
-    elidePath,
-    elideHome: elidePathTarget,
-    elideBin,
-    cached: wasCached
-  }
-  core.debug(`Elide release info: ${JSON.stringify(result)}`)
-  return result
+  return installed(options, version, home, false, cached)
 }
 
-/**
- * Fetch a download link for the specified Elide version; if the version is `latest`, fetch
- * the download link which matches for the latest release.
- *
- * @param options Canonical suite of options to use for this action instance.
- */
+async function customRelease(
+  options: ElideSetupActionOptions,
+  url: string
+): Promise<ElideRelease> {
+  const file = await toolCache.downloadTool(url)
+  const ext = new URL(url).pathname.split('.').pop() || 'tgz'
+  const home = await unpack(file, options.install_path, ext)
+  return installed(
+    options,
+    { tag_name: options.version_tag || 'latest', userProvided: true },
+    home,
+    false,
+    false
+  )
+}
+
 export async function downloadRelease(
   options: ElideSetupActionOptions
 ): Promise<ElideRelease> {
   if (options.custom_url) {
-    // if we're using a custom URL, download it based on that token
-    try {
-      core.debug(`Downloading custom archive: ${options.custom_url}`)
-      const customArchive = await toolCache.downloadTool(options.custom_url)
-      const versionTag = options.version_tag || 'dev'
-
-      // sniff archive type from URL
-      let archiveType: ArchiveType = ArchiveType.GZIP
-      if (options.custom_url.endsWith('.txz')) {
-        archiveType = ArchiveType.TXZ
-      } else if (options.custom_url.endsWith('.zip')) {
-        archiveType = ArchiveType.ZIP
-      }
-
-      let elideHome: string = process.env.ELIDE_HOME || options.install_path
-      elideHome = await unpackRelease(
-        customArchive,
-        elideHome,
-        archiveType,
-        versionTag,
-        options
+    if (options.components.length || options.verify === 'true')
+      throw new Error(
+        'Custom URLs do not support components or required verification'
       )
-      const sep = options.os === ElideOS.WINDOWS ? '\\' : '/'
-      const binName = options.os === ElideOS.WINDOWS ? 'elide.exe' : 'elide'
-      const elideBin = `${elideHome}${sep}bin`
-      const elidePath = `${elideBin}${sep}${binName}`
-
-      return {
-        version: {
-          tag_name: await obtainVersion(elidePath),
-          userProvided: true
-        },
-        elideHome,
-        elideBin,
-        elidePath
-      }
-    } catch (err) {
-      core.error(`Failed to download custom release: ${err}`)
-      if (err instanceof Error) core.setFailed(err)
-      throw err
-    }
-  } else {
-    // resolve applicable version
-    let versionInfo: ElideVersionInfo
-    let resolveAssets: (() => Promise<ElideVersionInfo>) | undefined
-    if (options.version === 'latest') {
-      core.debug('Resolving latest version via GitHub API')
-      versionInfo = await resolveLatestVersion(options.token)
-    } else if (
-      NIGHTLY_TAG_RE.test(options.version) ||
-      BUILD_META_TAG_RE.test(options.version)
-    ) {
-      // Defer the GitHub API call until maybeDownload confirms a cache miss —
-      // a cache hit never needs release assets, only the tag string below.
-      versionInfo = { tag_name: options.version, userProvided: true }
-      const pinnedVersion = options.version
-      resolveAssets = () => {
-        core.debug(
-          `Resolving pinned nightly/build-metadata tag '${pinnedVersion}' via GitHub API`
-        )
-        return resolveVersionByTag(pinnedVersion, options.token)
-      }
-    } else {
-      versionInfo = {
-        tag_name: options.version,
-        userProvided: true
-      }
-    }
-
-    // setup caching with the effective version and perform download
-    return maybeDownload(versionInfo, options, resolveAssets)
+    return customRelease(options, options.custom_url)
   }
+
+  const pin = options.version
+  const exact = NIGHTLY_TAG_RE.test(pin) || BUILD_META_TAG_RE.test(pin)
+  const semver = /^v?\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(pin)
+  const needsRelease =
+    options.verify === 'true' || options.components.length > 0
+  const lookup =
+    exact ||
+    needsRelease ||
+    (semver && options.channel === 'release' && options.verify !== 'false')
+  let version: ElideVersionInfo = { tag_name: pin, userProvided: true }
+
+  if (pin === 'latest') {
+    version = await resolveLatestVersion(options.token, options.channel)
+  } else if (lookup) {
+    const tag = semver && !pin.startsWith('v') ? `v${pin}` : pin
+    const hit = cachedRelease(options, tag, options.verify !== 'false')
+    if (hit) return hit
+    version = await resolveVersionByTag(
+      tag,
+      options.token,
+      options.verify !== 'false'
+    )
+    if (!version.assets && tag !== pin) {
+      version = await resolveVersionByTag(
+        pin,
+        options.token,
+        options.verify !== 'false'
+      )
+    }
+    if (
+      version.assets &&
+      version.tag_name !== tag &&
+      version.tag_name !== pin
+    ) {
+      throw new Error('GitHub returned a different release tag')
+    }
+  }
+
+  const verify = options.verify !== 'false' && version.immutable === true
+  if (options.verify === 'true' && !verify) {
+    throw new Error(
+      `No immutable GitHub release for ${version.tag_name}. Cannot verify the requested archives.`
+    )
+  }
+  if (options.verify === 'auto' && !verify) {
+    core.warning(
+      'This archive has no immutable release attestation. Set verify: true to require one.'
+    )
+  }
+  if (version.immutable || options.components.length) {
+    const hit = cachedRelease(options, version.tag_name, verify)
+    if (hit) return hit
+    return installArchives(options, version, verify)
+  }
+  return downloadLegacy(options, version)
 }

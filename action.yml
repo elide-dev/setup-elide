@@ -16,6 +16,16 @@ inputs:
     required: false
     default: 'release'
 
+  components:
+    description: 'Optional archive components, one per line or comma-separated (python)'
+    required: false
+    default: ''
+
+  verify:
+    description: 'Check GitHub release attestations for archives (auto, true, false)'
+    required: false
+    default: 'auto'
+
   os:
     description: 'OS'
     required: false
@@ -66,6 +76,12 @@ inputs:
     default: ${{ github.token }}
 
 outputs:
+  components:
+    description: 'Installed components as a JSON array'
+
+  verified:
+    description: 'Whether the archives were verified against a signed GitHub release'
+
   path:
     description: 'Path to Elide'
 

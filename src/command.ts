@@ -44,7 +44,11 @@ export async function elideInfo(bin: string): Promise<void> {
  */
 export async function obtainVersion(bin: string): Promise<string> {
   core.debug(`Obtaining version of Elide binary at: ${bin}`)
-  return (await exec.getExecOutput(`"${bin}"`, [ElideArgument.VERSION])).stdout
+  return (
+    await exec.getExecOutput(`"${bin}"`, [ElideArgument.VERSION], {
+      silent: true
+    })
+  ).stdout
     .trim()
     .replaceAll('%0A', '')
 }

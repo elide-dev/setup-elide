@@ -1,4 +1,5 @@
 import * as core from '@actions/core'
+import { sep } from 'node:path'
 import * as io from '@actions/io'
 import { elideInfo, obtainVersion } from './command'
 import {
@@ -17,7 +18,9 @@ export enum ActionOutputName {
   PATH = 'path',
   VERSION = 'version',
   CACHED = 'cached',
-  INSTALLER = 'installer'
+  INSTALLER = 'installer',
+  COMPONENTS = 'components',
+  VERIFIED = 'verified'
 }
 
 import buildOptions, {
@@ -79,55 +82,69 @@ export async function resolveExistingBinary(): Promise<string | null> {
   }
 }
 
-async function writeSummary(
-  version: string,
+function escapeHtml(value: string) {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+}
+
+async function reportSuccess(
   options: ElideSetupActionOptions,
   installer: string,
-  elidePath: string,
+  path: string,
+  version: string,
   cached: boolean,
+  verified: boolean,
   elapsedMs: number
-): Promise<void> {
-  try {
-    const elapsed =
-      elapsedMs < 1000
-        ? `${Math.round(elapsedMs)}ms`
-        : `${(elapsedMs / 1000).toFixed(1)}s`
+) {
+  core.setOutput(ActionOutputName.PATH, path)
+  core.setOutput(ActionOutputName.VERSION, version)
+  core.setOutput(ActionOutputName.CACHED, String(cached))
+  core.setOutput(ActionOutputName.INSTALLER, installer)
+  core.setOutput(
+    ActionOutputName.COMPONENTS,
+    JSON.stringify(options.components)
+  )
+  core.setOutput(ActionOutputName.VERIFIED, String(verified))
 
+  const elapsed =
+    elapsedMs < 1000 ? `${elapsedMs}ms` : `${(elapsedMs / 1000).toFixed(1)}s`
+  const source =
+    installer === 'none'
+      ? 'Already installed'
+      : cached
+        ? 'Cache hit'
+        : installer
+  const label = [
+    `⚡ Elide ${version}`,
+    ...options.components.map(c => (c === 'python' ? '🐍 Python' : c)),
+    source,
+    verified && '🔏 Verified',
+    elapsed
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  core.info(label)
+  try {
+    const details = [
+      ['Channel', options.channel],
+      ['Platform', `${options.os}-${options.arch}`],
+      ['Installer', installer],
+      ['Release attestation', verified ? 'Verified' : 'Not checked'],
+      ['Executable', path]
+    ]
+      .map(
+        ([key, value]) =>
+          `<tr><th>${key}</th><td><code>${escapeHtml(value)}</code></td></tr>`
+      )
+      .join('')
     await core.summary
-      .addHeading('Elide Installed', 2)
-      .addTable([
-        [
-          { data: 'Version', header: true },
-          { data: version, header: false }
-        ],
-        [
-          { data: 'Channel', header: true },
-          { data: options.channel, header: false }
-        ],
-        [
-          { data: 'Installer', header: true },
-          { data: installer, header: false }
-        ],
-        [
-          { data: 'Platform', header: true },
-          { data: `${options.os}-${options.arch}`, header: false }
-        ],
-        [
-          { data: 'Path', header: true },
-          { data: elidePath, header: false }
-        ],
-        [
-          { data: 'Cached', header: true },
-          { data: cached ? 'yes' : 'no', header: false }
-        ],
-        [
-          { data: 'Time', header: true },
-          { data: elapsed, header: false }
-        ]
-      ])
+      .addHeading(escapeHtml(label), 3)
+      .addDetails('🔍 Installation details', `<table>${details}</table>`)
       .write()
-  } catch {
-    // Summary writes can fail in non-GHA environments; ignore
+  } catch (err) {
+    core.debug(`Summary unavailable: ${err}`)
   }
 }
 
@@ -135,7 +152,7 @@ async function writeErrorSummary(error: Error): Promise<void> {
   try {
     await core.summary
       .addHeading('Setup Elide Failed', 2)
-      .addCodeBlock(error.message, 'text')
+      .addCodeBlock(escapeHtml(error.message), 'text')
       .addLink(
         'Report this issue',
         'https://github.com/elide-dev/setup-elide/issues/new'
@@ -162,7 +179,7 @@ export async function run(
       async () => {
         const opts = options ? buildOptions(options) : buildOptionsFromInputs()
         core.info(
-          `Options: version=${opts.version} channel=${opts.channel} installer=${opts.installer} os=${opts.os} arch=${opts.arch}`
+          `Options: ${opts.version} · ${opts.channel} · ${opts.os}-${opts.arch} · ${opts.installer} · verify=${opts.verify}`
         )
         return opts
       }
@@ -186,14 +203,40 @@ export async function run(
         return
       }
 
-      // --- Check for existing binary ---
-      if (!effectiveOptions.force) {
+      const {
+        components,
+        verify,
+        custom_url,
+        version: requested
+      } = effectiveOptions
+      if (
+        (components.length || verify === 'true') &&
+        (effectiveOptions.installer !== 'archive' ||
+          custom_url ||
+          requested === 'local')
+      ) {
+        throw new Error(
+          'Components and required verification need an official archive install'
+        )
+      }
+      // A PATH binary has no evidence of its components or download provenance.
+      if (
+        !effectiveOptions.force &&
+        !custom_url &&
+        !components.length &&
+        verify !== 'true' &&
+        requested !== 'latest'
+      ) {
         const existing: string | null = await resolveExistingBinary()
-        if (existing) {
+        // Managed installs must go through channel and component selection.
+        if (
+          existing &&
+          (requested === 'local' ||
+            !existing.includes(`${sep}setup-elide-v1${sep}`))
+        ) {
           core.debug(
             `Located existing Elide binary at: '${existing}'. Obtaining version...`
           )
-          await postInstall(existing)
           const version = await obtainVersion(existing)
 
           if (
@@ -203,10 +246,15 @@ export async function run(
             core.notice(`Existing Elide ${version} preserved at ${existing}`, {
               title: 'Already Installed'
             })
-            core.setOutput(ActionOutputName.PATH, existing)
-            core.setOutput(ActionOutputName.VERSION, version)
-            core.setOutput(ActionOutputName.CACHED, 'true')
-            core.setOutput(ActionOutputName.INSTALLER, 'none')
+            await reportSuccess(
+              effectiveOptions,
+              'none',
+              existing,
+              version,
+              true,
+              false,
+              Date.now() - startTime
+            )
             logEvent('setup-elide.exit', { status: 'cached' })
             return
           }
@@ -214,7 +262,9 @@ export async function run(
       }
 
       // --- Validate installer for platform ---
-      let installer = effectiveOptions.installer
+      let installer: ElideSetupActionOptions['installer'] = custom_url
+        ? 'archive'
+        : effectiveOptions.installer
       const validation = validateInstallerForPlatform(
         installer,
         effectiveOptions.os
@@ -232,11 +282,6 @@ export async function run(
         `📦 Installing Elide via ${installer}`,
         async () =>
           withSpan(`install.${installer}`, 'install', async () => {
-            if (effectiveOptions.custom_url) {
-              core.info(`Using custom URL: ${effectiveOptions.custom_url}`)
-              return downloadRelease(effectiveOptions)
-            }
-
             switch (installer) {
               case 'archive':
                 return downloadRelease(effectiveOptions)
@@ -260,12 +305,8 @@ export async function run(
         '✅ Verifying installation',
         async () =>
           withSpan('verify', 'verify', async () => {
-            if (effectiveOptions.export_path) {
-              core.info(`Adding '${release.elideBin}' to PATH`)
-              core.addPath(release.elideBin)
-            }
-
-            await postInstall(release.elidePath)
+            if (process.env.RUNNER_DEBUG === '1')
+              await postInstall(release.elidePath)
             const ver = await obtainVersion(release.elidePath)
 
             const isNightly = release.version.tag_name.startsWith('nightly-')
@@ -273,7 +314,10 @@ export async function run(
             if (
               !isNightly &&
               !isSymbolic &&
-              !versionMatchesTag(ver, release.version.tag_name)
+              !versionMatchesTag(
+                ver,
+                release.version.tag_name.replace(/^v(?=\d)/, '')
+              )
             ) {
               core.warning(
                 `Elide version mismatch: expected '${release.version.tag_name}', but got '${ver}'`,
@@ -281,26 +325,22 @@ export async function run(
               )
             }
 
+            if (effectiveOptions.export_path) core.addPath(release.elideBin)
             return ver
           })
       )
 
       // --- Set outputs ---
       const cached = release.cached ?? false
-      core.setOutput(ActionOutputName.PATH, release.elidePath)
-      core.setOutput(ActionOutputName.VERSION, version)
-      core.setOutput(ActionOutputName.CACHED, cached ? 'true' : 'false')
-      core.setOutput(ActionOutputName.INSTALLER, installer)
-
-      if (cached) {
-        core.notice(`Using cached Elide ${release.version.tag_name}`, {
-          title: 'Cache Hit'
-        })
-      }
-
       const elapsed = Date.now() - startTime
-      core.info(
-        `Elide ${release.version.tag_name} installed in ${elapsed < 1000 ? `${elapsed}ms` : `${(elapsed / 1000).toFixed(1)}s`}`
+      await reportSuccess(
+        effectiveOptions,
+        installer,
+        release.elidePath,
+        version,
+        cached,
+        !!release.verified,
+        elapsed
       )
 
       // Record install duration as a metric
@@ -317,23 +357,12 @@ export async function run(
         version,
         cached: cached ? 'true' : 'false'
       })
-
-      await writeSummary(
-        version,
-        effectiveOptions,
-        installer,
-        release.elidePath,
-        cached,
-        elapsed
-      )
     })
-  } catch (error) {
-    if (error instanceof Error) {
-      reportError(error)
-      core.error(error.message, { title: 'Installation Failed' })
-      core.setFailed(error.message)
-      await writeErrorSummary(error)
-    }
+  } catch (cause) {
+    const error = cause instanceof Error ? cause : new Error(String(cause))
+    reportError(error)
+    core.setFailed(error.message)
+    await writeErrorSummary(error)
   } finally {
     await flushTelemetry()
   }

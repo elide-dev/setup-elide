@@ -1,0 +1,211 @@
+import * as core from '@actions/core'
+import * as toolCache from '@actions/tool-cache'
+import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rename, rm, readdir } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { checkDigest, sha256, verifyRelease } from './attestation'
+import { defaults, type ElideSetupActionOptions } from './options'
+import type { ElideVersionInfo, ElideRelease } from './releases'
+
+type Options = ElideSetupActionOptions
+type Archive = { name: string; url: string }
+
+export function platform(options: Options) {
+  const os = options.os === 'darwin' ? 'macos' : options.os
+  const arch = options.arch === 'aarch64' ? 'arm64' : options.arch
+  return `${os}-${arch}`
+}
+
+export function selectArchives(
+  options: Options,
+  version: ElideVersionInfo
+): Archive[] {
+  // Prefer gzip on hosted runners. It decompresses faster than xz.
+  const extensions = options.os === 'windows' ? ['zip'] : ['tgz', 'txz']
+  return ['', ...options.components].map(component => {
+    const prefix = component ? `elide.${component}` : 'elide'
+    for (const ext of extensions) {
+      const name = `${prefix}.${platform(options)}.${ext}`
+      const asset = version.assets?.find(a => a.name === name)
+      if (asset) return asset
+    }
+    throw new Error(
+      `No ${component || 'Elide'} archive for ${platform(options)} in ${version.tag_name}`
+    )
+  })
+}
+
+export async function unpack(file: string, dest: string, ext: string) {
+  if (ext === 'zip') return toolCache.extractZip(file, dest)
+  // Let tar stream decompression instead of writing an intermediate .tar.
+  return toolCache.extractTar(file, dest, [
+    ext === 'txz' ? 'xJ' : 'xz',
+    '--strip-components=1',
+    '--no-same-owner'
+  ])
+}
+
+function cachePath(options: Options, tag: string, verified: boolean) {
+  const root = process.env.RUNNER_TOOL_CACHE
+  if (
+    !root ||
+    options.no_cache ||
+    options.force ||
+    options.install_path !== defaults.install_path
+  )
+    return
+  const key = [
+    tag,
+    options.channel,
+    platform(options),
+    verified,
+    ...options.components
+  ]
+  const digest = createHash('sha256').update(JSON.stringify(key)).digest('hex')
+  return join(root, 'setup-elide-v1', digest)
+}
+
+export function installed(
+  options: Options,
+  version: ElideVersionInfo,
+  home: string,
+  verified: boolean,
+  cached: boolean
+): ElideRelease {
+  const elideBin = join(home, 'bin')
+  return {
+    elideHome: home,
+    elideBin,
+    elidePath: join(elideBin, options.os === 'windows' ? 'elide.exe' : 'elide'),
+    version,
+    verified,
+    cached
+  }
+}
+
+export function cachedRelease(
+  options: Options,
+  tag: string,
+  verified: boolean
+) {
+  const home = cachePath(options, tag, verified)
+  if (!home) return
+  const result = installed(
+    options,
+    { tag_name: tag, userProvided: options.version !== 'latest' },
+    home,
+    verified,
+    true
+  )
+  if (!existsSync(result.elidePath)) return
+  for (const name of options.components) {
+    if (!existsSync(join(home, 'conf', 'components', name))) return
+  }
+  return result
+}
+
+async function downloadArchives(
+  archives: Archive[],
+  tag: string,
+  options: Options,
+  verified: boolean,
+  dir: string
+) {
+  const downloads = archives.map(async archive => {
+    const file = await toolCache.downloadTool(
+      archive.url,
+      join(dir, archive.name)
+    )
+    return {
+      file,
+      name: archive.name,
+      digest: verified ? await sha256(file) : ''
+    }
+  })
+  // Wait for all writes before cleaning up, even if a transfer or verification fails.
+  const results = await Promise.allSettled([
+    verified ? verifyRelease(tag, options.token) : undefined,
+    ...downloads
+  ] as const)
+  const [attestation, ...files] = results
+  if (attestation.status === 'rejected') throw attestation.reason
+  const digests = attestation.value
+  return files.map(result => {
+    if (result.status === 'rejected') throw result.reason
+    const { file, name, digest } = result.value
+    if (digests) checkDigest(digests, name, digest)
+    return { file, name }
+  })
+}
+
+export async function installArchives(
+  options: Options,
+  version: ElideVersionInfo,
+  verified: boolean
+) {
+  const tag = version.tag_name
+  const archives = selectArchives(options, version)
+  const cache = cachePath(options, tag, verified)
+  const explicit = options.install_path !== defaults.install_path
+  const temp = process.env.RUNNER_TEMP || tmpdir()
+  const parent = cache ? dirname(cache) : temp
+  await mkdir(parent, { recursive: true })
+  const work = await mkdtemp(join(parent, 'elide-'))
+  const home = explicit ? options.install_path : join(work, 'runtime')
+  let keep = false
+  try {
+    if (explicit && existsSync(home) && (await readdir(home)).length) {
+      throw new Error(
+        'Set install_path to an empty directory for release archives'
+      )
+    }
+    core.info(`⬇️  ${archives.map(a => a.name).join(' + ')} · ${tag}`)
+    const files = await downloadArchives(archives, tag, options, verified, work)
+    if (verified)
+      core.info('🔏 GitHub release attestation and SHA-256 digests verified')
+    for (const { file, name } of files) {
+      await unpack(file, home, name.split('.').pop()!)
+      await rm(file)
+    }
+    const result = installed(options, version, home, verified, false)
+    if (!existsSync(result.elidePath))
+      throw new Error('Elide binary missing from archive')
+    for (const name of options.components) {
+      const marker = await readFile(
+        join(home, 'conf', 'components', name),
+        'utf8'
+      )
+      const fields = marker.split(/\r?\n/)
+      if (
+        !fields.includes(`platform=${platform(options)}`) ||
+        !fields.some(
+          field =>
+            field === `version=${tag}` ||
+            field === `version=${tag.replace(/^v/, '').split('+')[0]}`
+        )
+      ) {
+        throw new Error(
+          `Mismatched ${name} overlay for ${tag} on ${platform(options)}`
+        )
+      }
+    }
+    if (cache) {
+      // A same-filesystem rename publishes a complete install without copying gigabytes.
+      try {
+        await rename(home, cache)
+        return installed(options, version, cache, verified, false)
+      } catch (err) {
+        // Another job may have published this exact version in the meantime.
+        const winner = cachedRelease(options, tag, verified)
+        if (!winner) throw err
+        return winner
+      }
+    }
+    keep = !explicit
+    return result
+  } finally {
+    if (!keep) await rm(work, { recursive: true, force: true })
+  }
+}
