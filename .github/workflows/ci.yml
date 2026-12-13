@@ -185,7 +185,7 @@ jobs:
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: ${{ matrix.verifier == 'api' && 'block' || 'audit' }}
-          allowed-endpoints: |
+          allowed-endpoints: >-
             api.github.com:443
             github.com:443
             release-assets.githubusercontent.com:443

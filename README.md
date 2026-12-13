@@ -59,7 +59,7 @@ steps:
   - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
     with:
       egress-policy: block
-      allowed-endpoints: |
+      allowed-endpoints: >-
         api.github.com:443
         github.com:443
         release-assets.githubusercontent.com:443
@@ -78,7 +78,7 @@ steps:
 | `github.com:443` | Request each release archive by tag and asset name. |
 | `release-assets.githubusercontent.com:443` | Download the archive bytes after GitHub redirects the request. |
 
-A verified tool-cache hit for an exact version skips these requests. Test the policy on a cold install, or use `no_cache: true` to exercise the download path.
+Use YAML’s folded scalar (`>-`) so Harden-Runner receives a space-separated list. A verified tool-cache hit for an exact version skips these requests. Test the policy on a cold install, or use `no_cache: true` to exercise the download path.
 
 Other configurations can require additional endpoints. Allow only the ones you use.
 
