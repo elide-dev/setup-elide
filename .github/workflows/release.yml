@@ -87,9 +87,12 @@ jobs:
           sbom-path: artifacts/sbom.spdx.json
 
       - name: "Release: Create"
+        id: release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           generate_release_notes: true
+          # An immutable prerelease must stay in draft until all uploads finish.
+          draft: ${{ contains(github.ref_name, '-') }}
           prerelease: ${{ contains(github.ref_name, '-') }}
           make_latest: ${{ !contains(github.ref_name, '-') }}
           fail_on_unmatched_files: true
@@ -98,6 +101,22 @@ jobs:
             ${{ env.ARTIFACT_SHA }}
             artifacts/sbom.spdx.json
             artifacts/setup-elide-${{ github.ref_name }}.tar.gz.cosign-bundle
+
+      - name: "Release: Publish Prerelease"
+        if: ${{ contains(github.ref_name, '-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.release.outputs.id }}
+        run: |
+          release="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          archive="setup-elide-$GITHUB_REF_NAME.tar.gz"
+          gh api "$release" | jq -e --arg tag "$GITHUB_REF_NAME" --arg file "$archive" '
+            .draft and .prerelease and .tag_name == $tag and
+            ([.assets[] | select(.state == "uploaded" and .size > 0) | .name] | sort) ==
+            ([$file, ($file + ".sha256"), ($file + ".cosign-bundle"), "sbom.spdx.json"] | sort)
+          '
+          gh api --method PATCH "$release" \
+            -F draft=false -F prerelease=true -f make_latest=false --silent
 
       - name: "Release: Update Major Tag"
         if: ${{ !contains(github.ref_name, '-') }}
