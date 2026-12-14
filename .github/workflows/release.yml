@@ -90,7 +90,8 @@ jobs:
         id: release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
-          generate_release_notes: true
+          body_path: ${{ hashFiles(format('.github/releases/{0}.md', github.ref_name)) && format('.github/releases/{0}.md', github.ref_name) || '' }}
+          generate_release_notes: ${{ !hashFiles(format('.github/releases/{0}.md', github.ref_name)) }}
           # An immutable prerelease must stay in draft until all uploads finish.
           draft: ${{ contains(github.ref_name, '-') }}
           prerelease: ${{ contains(github.ref_name, '-') }}
