@@ -19,10 +19,10 @@ This installs the latest release build of Elide and adds it to the `PATH`.
 
 ## Python and verified installs
 
-To try the v5 prerelease, pin `elide-dev/setup-elide@v5.0.0-rc.3`. The `v4` tag still tracks the stable release.
+To try the v5 prerelease, pin `elide-dev/setup-elide@v5.0.0-rc.4`. The `v4` tag still tracks the stable release.
 
 ```yaml
-- uses: elide-dev/setup-elide@v5.0.0-rc.3
+- uses: elide-dev/setup-elide@v5.0.0-rc.4
   with:
     version: '1.6.4'
     components: |
@@ -38,12 +38,12 @@ The action downloads the base runtime and Python overlay concurrently from the s
 
 ### Installer v2 and automatic fallback
 
-RC3 uses [Rhun](https://github.com/elide-dev/rhun) (`installer: v2`) by default for release installs. On Linux AMD64, Linux ARM64 and macOS ARM64, a bundled [native driver](native/README.md) runs signature verification, planning and installation. Windows and Intel Macs use the portable Node driver. Node handles GitHub inputs, downloads, release verification and outputs on every platform.
+RC4 uses [Rhun](https://github.com/elide-dev/rhun) (`installer: v2`) by default for release installs. On Linux AMD64, Linux ARM64 and macOS ARM64, a bundled [native driver](native/README.md) runs signature verification, planning and installation. Windows and Intel Macs use the portable Node driver. Node handles GitHub inputs, downloads, release verification and outputs on every platform.
 
 If v2 fails, the action automatically retries once with the verified v1 archive installer. Set `installer: v1` to bypass Rhun, or pin `elide-dev/setup-elide@v5.0.0-rc.2` to keep the previous defaults.
 
 ```yaml
-- uses: elide-dev/setup-elide@v5.0.0-rc.3
+- uses: elide-dev/setup-elide@v5.0.0-rc.4
   with:
     version: '1.6.4'
     components: python
@@ -52,9 +52,11 @@ If v2 fails, the action automatically retries once with the verified v1 archive 
 
 Omit `components` for just the runtime. Rhun needs a signed Elide installer built with the matching Rhun version and an immutable GitHub release with ZIP assets for your platform. Use `channel: release` and `compression: auto`. When you omit `installer`, the action selects `archive` for custom URLs, local installations, preview or nightly channels, explicit gzip or xz compression, and `verify: 'false'`. Explicit `installer: v2` rejects these combinations.
 
-On a cold install the action downloads the Rhun builder, signed installer, runtime ZIP and optional Python ZIP in parallel. It checks the builder against a pinned SHA-256, then uses that builder and the Elide release public key to verify the installer **before executing it**. The action checks the ZIPs against the GitHub release attestation and matches Rhun's signed plan to the version, platform, components and digests. A failed check rejects that attempt.
+On a cold install the action downloads the signed installer, runtime ZIP and optional Python ZIP in parallel. It selects the pinned Rhun 0.8 builder for regenerated installers and retains 0.7 for matching older installers. Selection uses the installer bytes, so a backfill needs no workflow change. It checks the builder against a pinned SHA-256, then uses that builder and the Elide release public key to verify the installer **before executing it**. The action checks the ZIPs against the GitHub release attestation and matches Rhun's signed plan to the version, platform, components and digests. A failed check rejects that attempt.
 
 The retry keeps the selected version, components and verifier. It reuses previously verified release metadata and checks each new archive against the signed digests. It never falls back to an unverified install. Only the successful installer adds Elide to PATH. The `installer` output reports `v1` after recovery. If both attempts fail, the step fails.
+
+Rhun 0.8 reports separate runtime and Python ZIP read, verification, extraction and overlay timings in **Installation details**. They also appear as child spans when telemetry is enabled. The action consumes structured events locally and keeps raw installer output out of GitHub logs and telemetry.
 
 Rhun unpacks the verified local files without prompting, modifying shell profiles or sending its own telemetry. The action manages PATH, the job summary and [telemetry](#telemetry). Rhun uses a separate tool cache. Pin a version to reuse verified installations without network requests.
 
@@ -87,7 +89,7 @@ steps:
         release-assets.githubusercontent.com:443
         dl.elide.dev:443
 
-  - uses: elide-dev/setup-elide@v5.0.0-rc.3
+  - uses: elide-dev/setup-elide@v5.0.0-rc.4
     with:
       version: '1.6.4'
       verify: 'true'
@@ -239,7 +241,7 @@ If you choose an installer that doesn't match your platform (e.g., `msi` on Linu
 Rhun uses ZIP. With `installer: v1` or `archive`, `compression: auto` prefers gzip on Linux and macOS. On Linux AMD64, Linux ARM64 and Apple silicon, the action uses a [bundled native helper](native/README.md) to extract verified gzip runtimes into a private staging directory. The helper needs no extra downloads. If it cannot run, the action discards partial output and retries with system tar using the same verified archive. Custom paths, unverified downloads and component overlays use the standard extractor. Windows uses ZIP. On slower connections, try `compression: xz` to download fewer bytes. Elide 1.6.4 for Linux AMD64 is 472 MB as xz and 670 MB as gzip.
 
 ```yaml
-- uses: elide-dev/setup-elide@v5.0.0-rc.3
+- uses: elide-dev/setup-elide@v5.0.0-rc.4
   with:
     version: '1.6.4'
     compression: xz
@@ -258,7 +260,7 @@ Cache hits trust the local runner. Only share the cache with trusted jobs. Set `
 On GitHub-hosted runners, `telemetry: 'true'` is the default. Self-hosted runners, unrecognized runners and local runs send nothing, including to custom collectors. Set `telemetry: 'false'` to disable both analytics and traces for this action.
 
 ```yaml
-- uses: elide-dev/setup-elide@v5.0.0-rc.3
+- uses: elide-dev/setup-elide@v5.0.0-rc.4
   with:
     telemetry: 'false'
 ```
@@ -274,7 +276,7 @@ The action sends one `setup-elide.install` event and a matching OpenTelemetry tr
 Configure an OTLP/HTTP endpoint to receive traces exclusively. The action skips the PostHog event and sends no data to Elide in this mode.
 
 ```yaml
-- uses: elide-dev/setup-elide@v5.0.0-rc.3
+- uses: elide-dev/setup-elide@v5.0.0-rc.4
   env:
     OTEL_EXPORTER_OTLP_ENDPOINT: https://collector.example.org
     OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}

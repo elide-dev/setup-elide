@@ -118,9 +118,15 @@ export async function verifyRelease(
   return releaseDigests(output, tag)
 }
 
-export async function sha256(file: string): Promise<string> {
+export async function sha256(
+  file: string,
+  prefixBytes?: number
+): Promise<string> {
   const hash = createHash('sha256')
-  const stream = createReadStream(file, { highWaterMark: 1024 * 1024 })
+  const stream = createReadStream(file, {
+    highWaterMark: 1024 * 1024,
+    end: prefixBytes === undefined ? undefined : prefixBytes - 1
+  })
   for await (const chunk of stream) hash.update(chunk)
   return hash.digest('hex')
 }

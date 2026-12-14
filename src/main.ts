@@ -108,6 +108,13 @@ function timingRows() {
     ['attestation', 'Attestation'],
     ['hash', 'SHA-256'],
     ['extract', 'Extraction'],
+    ['rhun.base.read', 'Runtime ZIP read'],
+    ['rhun.base.verify', 'Runtime ZIP verification'],
+    ['rhun.base.extract', 'Runtime unpack'],
+    ['rhun.python.read', 'Python ZIP read'],
+    ['rhun.python.verify', 'Python ZIP verification'],
+    ['rhun.python.extract', 'Python unpack'],
+    ['rhun.python.overlay', 'Python overlay'],
     ['verify', 'Version check']
   ]
   const times = stepTimings()

@@ -49,6 +49,13 @@ jobs:
         id: lint
         run: bun run lint
 
+      - name: Test signed Rhun builder with disposable release
+        run: |
+          export TEST_RHUN_BUILDER="$RUNNER_TEMP/rhun.exe"
+          curl -fsSL --retry 3 "$(jq -r .builder src/rhun-trust.json)" -o "$TEST_RHUN_BUILDER"
+          chmod 700 "$TEST_RHUN_BUILDER"
+          bun test __tests__/rhun-builder.test.ts
+
       - name: Test
         id: test
         run: bun run test:ci

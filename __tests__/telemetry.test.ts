@@ -8,6 +8,7 @@ import {
   withSpan,
   stepTimings,
   recordResult,
+  recordRhunEvents,
   recordFallback,
   reportError,
   flushTelemetry
@@ -179,6 +180,56 @@ describe('PostHog and OpenTelemetry', () => {
       verified: true
     })
     expect(calls).toHaveLength(2)
+  })
+  it('only records bounded Rhun timing fields and keeps raw installer data private', async () => {
+    const op = {
+      v: 1,
+      event: 'complete',
+      phase: 'extract',
+      component: 'base',
+      ok: true,
+      elapsed_ms: 15,
+      duration_ms: 12,
+      path: 'private-path'
+    }
+    const output = [
+      op,
+      { ...op, component: 'python', duration_ms: 5 },
+      { ...op, phase: 'verify', duration_ms: 16 },
+      { ...op, component: 'private-token' },
+      { ...op, event: 'result' }
+    ]
+      .map(e => JSON.stringify(e))
+      .join('\n')
+    initTelemetry(false, opts)
+    recordRhunEvents(output)
+    expect(stepTimings().size).toBe(2)
+    expect(stepTimings().get('rhun.python.extract')).toBe(5)
+    expect(calls).toHaveLength(0)
+    initTelemetry(true, { ...opts, installer: 'v2' }, Date.now() - 100)
+    await withSpan('extract', async () => recordRhunEvents(output))
+    await flushTelemetry()
+    expect(posthogEvent().properties).toMatchObject({
+      rhun_base_extract_ms: 12,
+      rhun_python_extract_ms: 5
+    })
+    for (const call of calls)
+      expect(call.body.toString()).not.toContain('private-')
+    expect(
+      calls.some(c => c.body.toString().includes('rhun.python.extract'))
+    ).toBe(true)
+  })
+  it('rejects malformed, incomplete and unsuccessful Rhun results', () => {
+    for (const line of [
+      '',
+      '::error::secret',
+      '{"v":1,"event":"start"}',
+      '{"v":1,"event":"result","ok":false,"elapsed_ms":1}'
+    ]) {
+      expect(() => recordRhunEvents(line)).toThrow(
+        'Invalid Rhun installation result'
+      )
+    }
   })
   it('separates recovered v2 errors from failed installs', async () => {
     initTelemetry(true, { ...opts, installer: 'v2' })

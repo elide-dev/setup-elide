@@ -15,7 +15,7 @@ if (args.length === 1 && args[0].startsWith('/')) {
   if (phase === 'verify') {
     if (paths.length !== 0) process.exit(1)
   } else {
-    if (phase !== 'plan' && phase !== 'install') process.exit(1)
+    if (phase !== 'plan' && phase !== 'install' && phase !== 'events') process.exit(1)
     if (paths.length < 2 || paths.length % 2 !== 0) process.exit(1)
     if (!paths[0].startsWith('/') || !paths[1].startsWith('/')) process.exit(1)
     for (let i = 2; i < paths.length; i += 2) {
@@ -30,6 +30,7 @@ if (args.length === 1 && args[0].startsWith('/')) {
   for (let i = 2; i < paths.length; i += 2) {
     command.push('--with-' + paths[i] + '=' + paths[i + 1])
   }
+  if (phase === 'events') command.push('--events=jsonl')
   if (phase === 'plan') {
     command.push('--plan')
     command.push('--json')

@@ -105,6 +105,7 @@ mock.module('../src/telemetry', () => ({
       ['extract', 880]
     ]),
   recordFallback: jest.fn(),
+  recordRhunEvents: jest.fn(),
   recordResult: recordResultMock
 }))
 

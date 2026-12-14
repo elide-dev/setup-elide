@@ -80,10 +80,18 @@ test "$*" = "--verify release.gpg installer.exe"
 test -s release.gpg
 grep -q '^# signed$' installer.exe
 `
+const oldPrefix = '#!/bin/sh\n# legacy\n'
+const oldBuilder = testBuilder + '# older builder\n'
 mock.module('../src/rhun-trust.json', () => ({
   default: {
     builder: 'https://example.org/rhun.exe',
     sha256: digestOf(testBuilder),
+    legacy: {
+      builder: 'https://example.org/legacy/rhun.exe',
+      sha256: digestOf(oldBuilder),
+      stageBytes: oldPrefix.length,
+      stageSha256: digestOf(oldPrefix)
+    },
     publicKey: Buffer.from('test key').toString('base64')
   }
 }))
@@ -847,8 +855,9 @@ echo '${signed()}'
       sha256: digestOf(zip),
       components: [{ name: 'python', format: 'zip', sha256: digestOf(overlay) }]
     }
-    let builder: string, json: string, signedInstaller: boolean
+    let builder: string, json: string, signedInstaller: boolean, legacy: boolean
     beforeEach(async () => {
+      legacy = false
       builder = testBuilder
       signedInstaller = true
       json = JSON.stringify(plan)
@@ -867,8 +876,7 @@ echo '${signed()}'
       )
       downloadToolMock.mockImplementation(async (url: string, file: string) => {
         const name = url.split('/').pop()!
-        const script = `#!/bin/sh
-${signedInstaller ? '# signed' : '# unsigned'}
+        const script = `${legacy ? oldPrefix : '#!/bin/sh\n'}${signedInstaller ? '# signed' : '# unsigned'}
 set -eu
 test -x "$0"
 test "$1 $2 $3 $4" = "--noninteractive --no-banner --no-path --no-telemetry"
@@ -883,6 +891,12 @@ if [ "$#" -eq 10 ]; then
   echo '${json}'
   exit
 fi
+${
+  legacy
+    ? 'test "$#" = 8'
+    : `test "$9" = --events=jsonl
+echo '{"v":1,"event":"result","elapsed_ms":24,"ok":true}'`
+}
 mkdir -p "$home/bin" "$home/conf/components"
 touch "$home/bin/elide"
 printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
@@ -915,6 +929,20 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
       expect((await downloadRelease(rhun)).cached).toBe(true)
       expect(downloadToolMock).toHaveBeenCalledTimes(4)
     })
+    it('chooses the legacy builder for the same tag before backfill', async () => {
+      legacy = true
+      builder = oldBuilder
+      expect((await downloadRelease(rhun)).verified).toBe(true)
+      expect(downloadToolMock).toHaveBeenCalledWith(
+        'https://example.org/legacy/rhun.exe',
+        expect.any(String)
+      )
+      expect(downloadToolMock).toHaveBeenCalledTimes(4)
+    })
+    it('checks the legacy pin independently of the current one', async () => {
+      legacy = true
+      await expect(downloadRelease(rhun)).rejects.toThrow('builder SHA-256')
+    })
     it('refuses a modified builder before executing it', async () => {
       builder = 'exit 0'
       await expect(downloadRelease(rhun)).rejects.toThrow('builder SHA-256')
@@ -925,6 +953,7 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
       await expect(downloadRelease(rhun)).rejects.toThrow(
         'signature verification failed'
       )
+      expect(downloadToolMock).toHaveBeenCalledTimes(4)
     })
     it('rejects malformed plan output', async () => {
       json = '::error::do not echo this'

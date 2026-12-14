@@ -223,3 +223,59 @@ export async function flushTelemetry() {
     /* Export errors cannot fail a setup or pollute its log. */
   }
 }
+
+// Rhun reports overlapping operations relative to its own start. Keep only
+// numeric durations and known phase names. Never relay installer stdout.
+export function recordRhunEvents(output: string) {
+  const lines = output.trim().split(/\r?\n/)
+  const invalid = () => new Error('Invalid Rhun installation result')
+  const parse = (line: string) => {
+    try {
+      return JSON.parse(line)
+    } catch {
+      throw invalid()
+    }
+  }
+  const result = parse(lines.pop()!)
+  if (
+    result?.v !== 1 ||
+    result.event !== 'result' ||
+    result.ok !== true ||
+    !Number.isSafeInteger(result.elapsed_ms) ||
+    result.elapsed_ms < 0 ||
+    result.elapsed_ms > 300_000
+  )
+    throw invalid()
+  const started = Date.now() - result.elapsed_ms
+  const seen = new Set<string>()
+  for (const line of lines) {
+    const e = parse(line)
+    if (
+      e?.v !== 1 ||
+      e.event !== 'complete' ||
+      e.ok !== true ||
+      !['base', 'python'].includes(e.component) ||
+      !['read', 'verify', 'extract', 'overlay'].includes(e.phase) ||
+      !Number.isSafeInteger(e.duration_ms) ||
+      !Number.isSafeInteger(e.elapsed_ms) ||
+      e.duration_ms < 0 ||
+      e.duration_ms > e.elapsed_ms ||
+      e.elapsed_ms > result.elapsed_ms
+    )
+      continue
+    const name = `rhun.${e.component}.${e.phase}`
+    if (seen.has(name)) continue
+    seen.add(name)
+    timings.set(name, e.duration_ms)
+    if (!current) continue
+    current.properties[name.replaceAll('.', '_') + '_ms'] = e.duration_ms
+    const end = started + e.elapsed_ms
+    current.tracer
+      .startSpan(
+        name,
+        { startTime: end - e.duration_ms },
+        trace.setSpan(ROOT_CONTEXT, active.getStore() ?? current.root)
+      )
+      .end(end)
+  }
+}

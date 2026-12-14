@@ -23,6 +23,7 @@ export function rhunCommand(
   for (let i = 2; i < paths.length; i += 2) {
     args.push('--with-' + paths[i] + '=' + paths[i + 1])
   }
+  if (phase === 'events') args.push('--events=jsonl')
   if (phase === 'plan') {
     args.push('--plan')
     args.push('--json')

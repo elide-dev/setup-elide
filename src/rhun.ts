@@ -8,7 +8,7 @@ import { nativeHelper } from './native'
 import { rhunCommand } from './rhun-command'
 import { sha256 } from './attestation'
 import type { Component } from './options'
-import { withSpan } from './telemetry'
+import { recordRhunEvents, withSpan } from './telemetry'
 import trust from './rhun-trust.json' with { type: 'json' }
 
 const run = promisify(execFile)
@@ -16,10 +16,10 @@ const windows = process.platform === 'win32'
 
 // Keep command files, tokens and the runner's telemetry settings out of the
 // child. The action owns PATH, the GitHub summary and all telemetry.
-type Driver = { work: string; helper?: string }
+type Driver = { work: string; helper?: string; events: boolean }
 async function invoke(
   { work, helper }: Driver,
-  mode: 'verify' | 'plan' | 'install',
+  mode: 'verify' | 'plan' | 'install' | 'events',
   paths: string[] = []
 ) {
   const [exe, ...args] = helper
@@ -42,6 +42,7 @@ async function invoke(
           INSTALLER_TELEMETRY: '0'
         },
         timeout: 300000,
+        maxBuffer: 4 * 1024 * 1024,
         windowsHide: true
       }
     )
@@ -55,6 +56,7 @@ async function invoke(
     const phase = {
       verify: 'installer signature verification',
       plan: 'planning',
+      events: 'installation',
       install: 'installation'
     }[mode]
     const reason =
@@ -75,22 +77,28 @@ export async function prepareRhun(dir: string, tag: string) {
   const work = resolve(dir, 'bootstrap')
   await mkdir(work)
   const installerUrl = `https://dl.elide.dev/artifacts/release/${version}/installer/installer.exe`
-  const results = await Promise.allSettled([
-    toolCache.downloadTool(trust.builder, join(work, 'rhun.exe')),
-    toolCache.downloadTool(installerUrl, join(work, 'installer.exe')),
-    writeFile(join(work, 'release.gpg'), Buffer.from(trust.publicKey, 'base64'))
-  ])
-  for (const result of results) {
-    if (result.status === 'rejected') throw result.reason
-  }
-  if ((await sha256(join(work, 'rhun.exe'))) !== trust.sha256)
+  const installer = join(work, 'installer.exe')
+  const builder = join(work, 'rhun.exe')
+  await toolCache.downloadTool(installerUrl, installer)
+  // The same Elide tag can be reissued with a new installer. Select only
+  // the verifier here. Never retry a rejected signature with another builder.
+  const legacy =
+    (await sha256(installer, trust.legacy.stageBytes)) ===
+    trust.legacy.stageSha256
+  const pin = legacy ? trust.legacy : trust
+  await writeFile(
+    join(work, 'release.gpg'),
+    Buffer.from(trust.publicKey, 'base64')
+  )
+  await toolCache.downloadTool(pin.builder, builder)
+  if ((await sha256(builder)) !== pin.sha256)
     throw new Error('Rhun builder SHA-256 digest mismatch')
   // The portable shell launcher resolves itself with command -v. macOS sh
   // requires the execute bit even when invoked as /bin/sh <file>.
-  if (!windows) await chmod(join(work, 'rhun.exe'), 0o700)
-  const driver = { work, helper: await nativeHelper() }
+  if (!windows) await chmod(builder, 0o700)
+  const driver = { work, events: !legacy, helper: await nativeHelper() }
   await invoke(driver, 'verify')
-  if (!windows) await chmod(join(work, 'installer.exe'), 0o700)
+  if (!windows) await chmod(installer, 0o700)
   return driver
 }
 
@@ -144,6 +152,15 @@ export async function installRhun(
     throw new Error(
       'Rhun signed plan does not match the verified Elide release'
     )
-  core.info('🧳 Rhun installer signature and release plan verified')
-  await withSpan('extract', () => invoke(driver, 'install', paths))
+  core.info(
+    `🧳 Rhun ${driver.events ? '0.8' : '0.7'} installer signature and release plan verified`
+  )
+  await withSpan('extract', async () => {
+    const output = await invoke(
+      driver,
+      driver.events ? 'events' : 'install',
+      paths
+    )
+    if (driver.events) recordRhunEvents(output)
+  })
 }
