@@ -74,6 +74,8 @@ const digestOf = (value: string) =>
   createHash('sha256').update(value).digest('hex')
 const testBuilder = `#!/bin/sh
 set -eu
+test -x "$0"
+test ! -x installer.exe
 test "$*" = "--verify release.gpg installer.exe"
 test -s release.gpg
 grep -q '^# signed$' installer.exe
@@ -865,6 +867,7 @@ echo '${signed()}'
         const script = `#!/bin/sh
 ${signedInstaller ? '# signed' : '# unsigned'}
 set -eu
+test -x "$0"
 test "$1 $2 $3 $4" = "--noninteractive --no-banner --no-path --no-telemetry"
 test "$INSTALLER_TELEMETRY" = 0
 test -z "\${GITHUB_TOKEN-}\${GITHUB_OUTPUT-}"

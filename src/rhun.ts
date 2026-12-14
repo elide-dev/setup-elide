@@ -1,7 +1,7 @@
 import * as core from '@actions/core'
 import * as toolCache from '@actions/tool-cache'
 import { execFile } from 'node:child_process'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { sha256 } from './attestation'
@@ -44,8 +44,14 @@ async function invoke(
     return stdout
   } catch (error) {
     // Do not forward child output as runner commands.
+    const { code, signal } = error as {
+      code?: number | string
+      signal?: string
+    }
+    const reason =
+      signal || (typeof code === 'number' ? `exit ${code}` : 'could not start')
     throw new Error(
-      `Rhun ${phase} failed. Check the release, runner platform and available disk space.`,
+      `Rhun ${phase} failed (${reason}). Check the release, runner platform and available disk space.`,
       { cause: error }
     )
   }
@@ -70,12 +76,16 @@ export async function prepareRhun(dir: string, tag: string) {
   }
   if ((await sha256(join(work, 'rhun.exe'))) !== trust.sha256)
     throw new Error('Rhun builder SHA-256 digest mismatch')
+  // The portable shell launcher resolves itself with command -v. macOS sh
+  // requires the execute bit even when invoked as /bin/sh <file>.
+  if (!windows) await chmod(join(work, 'rhun.exe'), 0o700)
   await invoke(
     work,
     'rhun.exe',
     ['--verify', 'release.gpg', 'installer.exe'],
     'installer signature verification'
   )
+  if (!windows) await chmod(join(work, 'installer.exe'), 0o700)
   return work
 }
 
