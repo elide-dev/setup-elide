@@ -1,0 +1,8 @@
+{
+  "ffi_format": 1,
+  "functions": [
+    {"name":"unpackArchive","symbol":"unpack_archive","params":["string"],"returns":"i32"}
+  ],
+  "libraries": [],
+  "system_libraries": []
+}

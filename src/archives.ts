@@ -9,6 +9,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { checkDigest, sha256, verifyRelease } from './attestation'
 import { installRhun, prepareRhun } from './rhun'
+import { downloadAndHash } from './download'
+import { extractNative } from './native'
 import { extractTar } from './extract'
 import { defaults, type ElideSetupActionOptions } from './options'
 import type {
@@ -136,8 +138,25 @@ async function downloadArchives(
     const step = archive.name.startsWith('elide.python.')
       ? 'download.python'
       : 'download.runtime'
+    const dest = join(dir, archive.name)
+    if (
+      verified &&
+      archive.url.startsWith(
+        'https://github.com/elide-dev/elide/releases/download/'
+      )
+    ) {
+      try {
+        const digest = await withSpan(step, () =>
+          downloadAndHash(archive.url, dest)
+        )
+        return { file: dest, name: archive.name, digest }
+      } catch {
+        // Retry interrupted transfers with the toolkit and hash the new file.
+        await rm(dest, { force: true })
+      }
+    }
     const file = await withSpan(step, () =>
-      toolCache.downloadTool(archive.url, join(dir, archive.name))
+      toolCache.downloadTool(archive.url, dest)
     )
     return {
       file,
@@ -222,6 +241,7 @@ export async function installArchives(
     )
     if (verified)
       core.info('🔏 GitHub release attestation and SHA-256 digests verified')
+    let native = false
     if (rhun) {
       await installRhun(
         rhun,
@@ -234,6 +254,16 @@ export async function installArchives(
       await rm(rhun, { recursive: true, force: true })
     } else {
       for (const { file, name } of files) {
+        if (
+          verified &&
+          !explicit &&
+          file === files[0].file &&
+          name.endsWith('.tgz')
+        ) {
+          native = await withSpan('extract', () => extractNative(file, work))
+          if (native) continue
+          core.debug('Using system tar for the verified runtime')
+        }
         await unpack(file, home, name.split('.').pop()!)
       }
     }
@@ -264,7 +294,10 @@ export async function installArchives(
       // A same-filesystem rename publishes a complete install without copying gigabytes.
       try {
         await rename(home, cache)
-        return installed(options, version, cache, verified, false)
+        return {
+          ...installed(options, version, cache, verified, false),
+          native
+        }
       } catch (err) {
         // Another job may have published this exact version in the meantime.
         const winner = cachedRelease(options, tag, verified)
@@ -273,7 +306,7 @@ export async function installArchives(
       }
     }
     keep = !explicit
-    return result
+    return { ...result, native }
   } finally {
     if (!keep) await rm(work, { recursive: true, force: true })
   }

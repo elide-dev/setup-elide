@@ -133,6 +133,9 @@ jobs:
           - name: linux-amd64 (archive)
             runner: ubuntu-latest
             installer: archive
+            native: true
+            version: '1.6.4'
+            verify: 'true'
           - name: linux-amd64 (restricted egress)
             runner: ubuntu-latest
             installer: archive
@@ -168,6 +171,9 @@ jobs:
           - name: linux-arm64 (archive)
             runner: ubuntu-24.04-arm
             installer: archive
+            native: true
+            version: '1.6.4'
+            verify: 'true'
           - name: linux-arm64 (shell)
             runner: ubuntu-24.04-arm
             installer: shell
@@ -180,6 +186,9 @@ jobs:
           - name: macos-arm64 (archive)
             runner: macos-latest
             installer: archive
+            native: true
+            version: '1.6.4'
+            verify: 'true'
           - name: macos-arm64 (shell)
             runner: macos-latest
             installer: shell
@@ -234,6 +243,9 @@ jobs:
         shell: bash
         run: |
           elide --version
+          if [[ "${{ matrix.native }}" == true ]]; then
+            test "${{ steps.test-action.outputs.native }}" = true
+          fi
           if [[ "${{ matrix.installer }}" == archive || "${{ matrix.installer }}" == v2 || "${{ matrix.installer }}" == v1 ]]; then
             test "${{ steps.test-action.outputs.installer }}" = "${{ matrix.installer }}"
             test "${{ steps.test-action.outputs.verified }}" = true

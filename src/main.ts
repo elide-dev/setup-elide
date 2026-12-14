@@ -18,6 +18,7 @@ import {
  * Enumerates outputs and maps them to their well-known names.
  */
 export enum ActionOutputName {
+  NATIVE = 'native',
   PATH = 'path',
   VERSION = 'version',
   CACHED = 'cached',
@@ -443,6 +444,7 @@ export async function run(
       core.addPath(release.elideBin)
     }
     // --- Set outputs ---
+    core.setOutput(ActionOutputName.NATIVE, String(!!release.native))
     const cached = release.cached ?? false
     const elapsed = Date.now() - startTime
     await reportSuccess(

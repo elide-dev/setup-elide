@@ -53,6 +53,8 @@ jobs:
           tar -czf "artifacts/setup-elide-${TAG}.tar.gz" \
             action.yml \
             dist/index.js \
+            dist/index.js.LEGAL.txt \
+            dist/native \
             dist/index.js.map \
             package.json \
             .github/LICENSE

@@ -120,6 +120,8 @@ export type ElideRelease = {
 
   // Whether all archives were checked against the signed release statement.
   verified?: boolean
+  // Whether the bundled helper extracted the base runtime.
+  native?: boolean
   // Whether this release was served from the tool cache.
   cached?: boolean
 

@@ -1,0 +1,96 @@
+import { describe, expect, it } from 'bun:test'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile
+} from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { downloadAndHash } from '../src/download'
+import { extractNative } from '../src/native'
+import hashes from '../src/native-hashes.json'
+
+async function isolated(test: (work: string) => Promise<void>) {
+  const work = await mkdtemp(join(tmpdir(), 'native-test-'))
+  try {
+    await test(work)
+  } finally {
+    await rm(work, { recursive: true, force: true })
+  }
+}
+
+describe('release transfers', () => {
+  it('hashes the exact response and rejects HTTP errors', async () => {
+    await isolated(async work => {
+      const bytes = Buffer.from([0, 255, 17, 8, 0])
+      const server = Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        fetch: req =>
+          req.url.endsWith('/asset')
+            ? new Response(bytes)
+            : new Response(null, { status: 404 })
+      })
+      try {
+        const file = join(work, 'asset')
+        expect(await downloadAndHash(server.url + 'asset', file)).toBe(
+          createHash('sha256').update(bytes).digest('hex')
+        )
+        expect(await readFile(file)).toEqual(bytes)
+        await expect(
+          downloadAndHash(server.url + 'missing', join(work, 'bad'))
+        ).rejects.toThrow('404')
+        expect(existsSync(join(work, 'bad'))).toBe(false)
+      } finally {
+        server.stop(true)
+      }
+    })
+  })
+})
+
+describe('bundled extractors', () => {
+  for (const [name, hash] of Object.entries(hashes)) {
+    it(`checks the pinned ${name} executable`, async () => {
+      const bytes = await readFile(
+        join(import.meta.dirname, '../dist/native', name)
+      )
+      expect(createHash('sha256').update(bytes).digest('hex')).toBe(hash)
+    })
+  }
+  const supported =
+    (process.platform === 'linux' && ['arm64', 'x64'].includes(process.arch)) ||
+    (process.platform === 'darwin' && process.arch === 'arm64')
+  it.skipIf(!supported)(
+    'unpacks a release and discards partial results after a bad CRC or unsafe link',
+    async () => {
+      await isolated(async work => {
+        const source = join(work, 'source')
+        const file = join(work, 'runtime.tgz')
+        const dest = join(work, 'runtime')
+        await mkdir(join(source, 'bin'), { recursive: true })
+        await writeFile(join(source, 'bin/elide'), 'runtime', { mode: 0o755 })
+        const pack = () =>
+          execFileSync('tar', ['-czf', file, '-C', source, './bin'])
+        pack()
+        expect(await extractNative(file, work)).toBe(true)
+        expect(await readFile(join(dest, 'bin/elide'), 'utf8')).toBe('runtime')
+        await rm(dest, { recursive: true })
+        const data = await readFile(file)
+        data[data.length - 8] ^= 1
+        await writeFile(file, data)
+        expect(await extractNative(file, work)).toBe(false)
+        expect(existsSync(dest)).toBe(false)
+        await symlink('../../outside', join(source, 'bin/escape'))
+        pack()
+        expect(await extractNative(file, work)).toBe(false)
+        expect(existsSync(dest)).toBe(false)
+      })
+    }
+  )
+})

@@ -1,0 +1,5 @@
+{
+  "linux-amd64": "d3aba37d495e61ec205e858f906604decaceb84d207aecf38de35685d2abc373",
+  "linux-arm64": "81e1b06720252dbeca44d5979b76a27daf19372fb60f5fbb5f49df618098a5c3",
+  "macos-arm64": "d5a5c0da7d141093ca38de1fcd89b37bfbd61d708e42d396f903be2a6386598d"
+}

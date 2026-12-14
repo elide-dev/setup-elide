@@ -98,6 +98,8 @@ outputs:
   version:
     description: 'Installed Elide version'
 
+  native:
+    description: 'Whether the bundled native helper extracted the runtime during this step'
   cached:
     description: 'Whether a cached installation was used'
 
