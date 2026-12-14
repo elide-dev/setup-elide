@@ -1,4 +1,11 @@
-import { mkdtemp, readdir, readlink, rm, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readlink,
+  rm,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, expect, beforeEach, jest, mock, spyOn } from 'bun:test'
@@ -97,6 +104,7 @@ mock.module('../src/telemetry', () => ({
       ['download.runtime', 1500],
       ['extract', 880]
     ]),
+  recordFallback: jest.fn(),
   recordResult: recordResultMock
 }))
 
@@ -409,7 +417,7 @@ describe('action', () => {
   it('routes Rhun through verified release lookup even when Elide is on PATH', async () => {
     whichMock.mockResolvedValueOnce('/bin/elide')
     await main.run({
-      installer: 'rhun',
+      installer: 'v2',
       version: '1.0.0',
       components: ['python']
     })
@@ -418,9 +426,160 @@ describe('action', () => {
       expect.stringContaining('Cannot verify')
     )
     expect(withSpanMock).toHaveBeenCalledWith(
-      'install.rhun',
+      'install.v2',
       expect.any(Function)
     )
+  })
+
+  const release = {
+    elideBin: '/tmp/v1/bin',
+    elidePath: '/tmp/v1/bin/elide',
+    elideHome: '/tmp/v1',
+    version: { tag_name: 'v1.6.4', userProvided: true },
+    verified: true,
+    cached: false
+  }
+  it('retries a failed v2 bootstrap once with the same verified runtime and Python', async () => {
+    const releases = await import('../src/releases')
+    const download = spyOn(releases, 'downloadRelease')
+      .mockImplementationOnce(async (_, resolved) => {
+        if (resolved) resolved.version = release.version
+        throw new Error('private https://example.test/?secret=value')
+      })
+      .mockResolvedValueOnce(release)
+    try {
+      obtainVersionMock.mockResolvedValueOnce('1.6.4')
+      await main.run({
+        installer: 'v2',
+        version: 'latest',
+        components: ['python'],
+        verifier: 'api'
+      })
+      expect(download).toHaveBeenCalledTimes(2)
+      expect(download.mock.calls[1][0]).toMatchObject({
+        installer: 'v1',
+        version: 'v1.6.4',
+        components: ['python'],
+        verify: 'true',
+        verifier: 'api'
+      })
+      expect(warningMock.mock.calls[0][0]).toContain('v1')
+      expect(warningMock.mock.calls[0][0]).not.toContain('secret')
+      expect(setFailedMock).not.toHaveBeenCalled()
+      expect(setOutputMock).toHaveBeenCalledWith('installer', 'v1')
+      expect(setOutputMock).toHaveBeenCalledWith('verified', 'true')
+      expect(recordResultMock).toHaveBeenCalledWith('v1', false, true)
+      expect(addPathMock).toHaveBeenCalledTimes(1)
+    } finally {
+      download.mockRestore()
+    }
+  })
+  it('discards partial v2 data before trying v1 at an explicit destination', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'elide-fallback-'))
+    const install_path = join(root, 'elide')
+    const releases = await import('../src/releases')
+    const download = spyOn(releases, 'downloadRelease')
+      .mockImplementationOnce(async opts => {
+        expect(opts.install_path).not.toBe(install_path)
+        await mkdir(opts.install_path)
+        await writeFile(join(opts.install_path, 'partial'), 'partial')
+        throw new Error('failed')
+      })
+      .mockImplementationOnce(async opts => {
+        expect(opts.install_path).toBe(install_path)
+        expect(await readdir(root)).toEqual([])
+        return release
+      })
+    try {
+      obtainVersionMock.mockResolvedValueOnce('1.6.4')
+      await main.run({ installer: 'v2', version: '1.6.4', install_path })
+      expect(download).toHaveBeenCalledTimes(2)
+      expect(setFailedMock).not.toHaveBeenCalled()
+    } finally {
+      download.mockRestore()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+  it('publishes a successful v2 installation at its requested path', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'elide-staging-'))
+    const install_path = join(root, 'elide')
+    const releases = await import('../src/releases')
+    const download = spyOn(releases, 'downloadRelease').mockImplementationOnce(
+      async opts => {
+        await mkdir(opts.install_path)
+        await writeFile(join(opts.install_path, 'complete'), 'complete')
+        return release
+      }
+    )
+    try {
+      obtainVersionMock.mockResolvedValueOnce('1.6.4')
+      await main.run({ installer: 'v2', version: '1.6.4', install_path })
+      expect(await readdir(install_path)).toEqual(['complete'])
+      expect(setOutputMock).toHaveBeenCalledWith(
+        'path',
+        join(install_path, 'bin', 'elide')
+      )
+      expect(download).toHaveBeenCalledTimes(1)
+    } finally {
+      download.mockRestore()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+  for (const kind of ['directory', 'file']) {
+    it('preserves an existing ' + kind + ' during a v2 retry', async () => {
+      const root = await mkdtemp(join(tmpdir(), 'elide-preserve-'))
+      const file = join(root, 'original')
+      await writeFile(file, 'preserve')
+      const releases = await import('../src/releases')
+      const download = spyOn(releases, 'downloadRelease').mockRejectedValueOnce(
+        new Error('invalid destination')
+      )
+      try {
+        await main.run({
+          installer: 'v2',
+          version: '1.6.4',
+          install_path: kind === 'directory' ? root : file
+        })
+        expect(download).toHaveBeenCalledTimes(1)
+        expect(download.mock.calls[0][0].installer).toBe('v1')
+        expect(await Bun.file(file).text()).toBe('preserve')
+        expect(setFailedMock).toHaveBeenCalled()
+      } finally {
+        download.mockRestore()
+        await rm(root, { recursive: true, force: true })
+      }
+    })
+  }
+
+  it('never retries again or modifies PATH when both installers fail', async () => {
+    const releases = await import('../src/releases')
+    const download = spyOn(releases, 'downloadRelease')
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockRejectedValueOnce(new Error('v1 attestation failed'))
+    try {
+      await main.run({ installer: 'v2', version: '1.6.4' })
+      expect(download).toHaveBeenCalledTimes(2)
+      expect(setFailedMock).toHaveBeenCalledWith('v1 attestation failed')
+      expect(setOutputMock).not.toHaveBeenCalled()
+      expect(addPathMock).not.toHaveBeenCalled()
+    } finally {
+      download.mockRestore()
+    }
+  })
+  it('explicit v1 bypasses v2 and any existing executable on PATH', async () => {
+    const releases = await import('../src/releases')
+    const download = spyOn(releases, 'downloadRelease').mockResolvedValueOnce(
+      release
+    )
+    try {
+      obtainVersionMock.mockResolvedValueOnce('1.6.4')
+      await main.run({ installer: 'v1', version: '1.6.4' })
+      expect(download).toHaveBeenCalledTimes(1)
+      expect(download.mock.calls[0][0].installer).toBe('v1')
+      expect(setOutputMock).toHaveBeenCalledWith('installer', 'v1')
+    } finally {
+      download.mockRestore()
+    }
   })
 
   for (const mismatch of [false, true]) {
@@ -439,16 +598,20 @@ describe('action', () => {
           cached: true
         })
         try {
-          obtainVersionMock.mockResolvedValueOnce(mismatch ? '1.6.3' : '1.6.4')
-          await main.run({ installer: 'rhun', version: '1.6.4' })
+          obtainVersionMock.mockResolvedValue(mismatch ? '1.6.3' : '1.6.4')
+          await main.run({ installer: 'v2', version: '1.6.4' })
           if (mismatch) {
+            expect(download.mock.calls.map(([o]) => o.installer)).toEqual([
+              'v2',
+              'v1'
+            ])
             expect(setFailedMock).toHaveBeenCalledWith(
-              'Rhun installed an unexpected Elide version'
+              'Installed Elide version does not match the requested release'
             )
             expect(addPathMock).not.toHaveBeenCalled()
             expect(setOutputMock).not.toHaveBeenCalled()
           } else {
-            expect(setOutputMock).toHaveBeenCalledWith('installer', 'rhun')
+            expect(setOutputMock).toHaveBeenCalledWith('installer', 'v2')
             expect(summaryMock.addDetails.mock.calls[0][1]).toContain(
               'Rhun signature'
             )

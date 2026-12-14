@@ -828,7 +828,7 @@ echo '${signed()}'
   })
 
   describe('verified Rhun bootstrap', () => {
-    const rhun = buildOptions({ ...options, installer: 'rhun' })
+    const rhun = buildOptions({ ...options, installer: 'v2' })
     const zip = 'elide.linux-amd64.zip'
     const overlay = 'elide.python.linux-amd64.zip'
     const plan = {
@@ -966,6 +966,28 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
       )
       expect(cachedRelease(rhun, tag, true)).toBeUndefined()
     })
+  })
+
+  it('keeps the immutable selection and signed digests but checks fresh v1 bytes', async () => {
+    const selection = {}
+    const fallback = { ...options, installer: 'v1' as const, version: tag }
+    const first = await downloadRelease(
+      { ...options, installer: 'v2', version: 'latest' },
+      selection
+    ).catch(error => error)
+    expect(first.message).toContain('No Elide archive')
+    expect(requestMock).toHaveBeenCalledTimes(1)
+    expect((await downloadRelease(fallback, selection)).verified).toBe(true)
+    expect(requestMock).toHaveBeenCalledTimes(1)
+    await writeFile(join(root, 'gh'), '#!/bin/sh\nexit 1\n')
+    downloadToolMock.mockImplementationOnce(async (_: string, file: string) => {
+      await writeFile(file, 'damaged')
+      return file
+    })
+    await expect(
+      downloadRelease({ ...fallback, force: true }, selection)
+    ).rejects.toThrow('does not match')
+    expect(requestMock).toHaveBeenCalledTimes(1)
   })
 
   it('prefers gzip by default and xz on request, with per-component fallback', () => {

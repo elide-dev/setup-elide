@@ -1,6 +1,6 @@
 import * as core from '@actions/core'
-import { join, resolve, sep } from 'node:path'
-import { mkdtemp, symlink } from 'node:fs/promises'
+import { dirname, join, resolve, sep } from 'node:path'
+import { mkdtemp, symlink, mkdir, rename, rm, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import * as io from '@actions/io'
 import { elideInfo, obtainVersion } from './command'
@@ -10,7 +10,8 @@ import {
   flushTelemetry,
   withSpan,
   stepTimings,
-  recordResult
+  recordResult,
+  recordFallback
 } from './telemetry'
 
 /**
@@ -26,12 +27,13 @@ export enum ActionOutputName {
 }
 
 import buildOptions, {
+  defaults,
   ElideSetupActionOptions,
   buildOptionsFromInputs,
   validateInstallerForPlatform
 } from './options'
 
-import { downloadRelease, ElideRelease } from './releases'
+import { downloadRelease, ElideRelease, ReleaseSelection } from './releases'
 import { installViaApt } from './install-apt'
 import { installViaShell } from './install-shell'
 import { installViaMsi } from './install-msi'
@@ -156,7 +158,7 @@ async function reportSuccess(
       ['Platform', `${options.os}-${options.arch}`],
       ['Installer', installer],
       ['Release attestation', verified ? 'Verified' : 'Not checked'],
-      ...(installer === 'rhun'
+      ...(installer === 'v2'
         ? [['Rhun signature', cached ? 'Verified at install' : 'Verified']]
         : []),
       ['Executable', path],
@@ -188,6 +190,47 @@ async function writeErrorSummary(error: Error): Promise<void> {
       .write()
   } catch {
     // ignore
+  }
+}
+
+// An explicit destination must stay untouched until v2 has passed the
+// executable check. Stage alongside it so a failed install can retry cleanly.
+async function stageV2(
+  options: ElideSetupActionOptions,
+  attempt: (
+    opts: ElideSetupActionOptions
+  ) => Promise<{ release: ElideRelease; version: string }>
+) {
+  if (options.install_path === defaults.install_path) return attempt(options)
+  const target = resolve(options.install_path)
+  await mkdir(dirname(target), { recursive: true })
+  const staging = await mkdtemp(join(dirname(target), '.setup-elide-'))
+  try {
+    const entries = await readdir(target).catch(
+      (err: NodeJS.ErrnoException) => {
+        if (err.code === 'ENOENT') return []
+        throw err
+      }
+    )
+    if (entries.length)
+      throw new Error(
+        'Set install_path to an empty directory for release archives'
+      )
+    const source = join(staging, 'runtime')
+    const result = await attempt({ ...options, install_path: source })
+    await rename(source, target)
+    const bin = join(target, 'bin')
+    return {
+      ...result,
+      release: {
+        ...result.release,
+        elideHome: target,
+        elideBin: bin,
+        elidePath: join(bin, options.os === 'windows' ? 'elide.exe' : 'elide')
+      }
+    }
+  } finally {
+    await rm(staging, { recursive: true, force: true })
   }
 }
 
@@ -232,7 +275,8 @@ export async function run(
     if (
       (components.length || verify === 'true') &&
       ((effectiveOptions.installer !== 'archive' &&
-        effectiveOptions.installer !== 'rhun') ||
+        effectiveOptions.installer !== 'v1' &&
+        effectiveOptions.installer !== 'v2') ||
         custom_url ||
         requested === 'local')
     ) {
@@ -243,6 +287,7 @@ export async function run(
     // A PATH binary has no evidence of its components or download provenance.
     if (
       !effectiveOptions.force &&
+      (effectiveOptions.installer !== 'v1' || requested === 'local') &&
       !custom_url &&
       !components.length &&
       verify !== 'true' &&
@@ -299,74 +344,104 @@ export async function run(
     }
 
     // --- Install ---
-    const release: ElideRelease = await core.group(
-      `📦 Installing Elide via ${installer}`,
-      async () =>
-        withSpan(`install.${installer}`, async () => {
-          switch (installer) {
-            case 'rhun':
-            case 'archive':
-              return downloadRelease(effectiveOptions)
-            case 'shell':
-              return installViaShell(effectiveOptions)
-            case 'msi':
-              return installViaMsi(effectiveOptions)
-            case 'pkg':
-              return installViaPkg(effectiveOptions)
-            case 'apt':
-              return installViaApt(effectiveOptions)
-            case 'rpm':
-              return installViaRpm(effectiveOptions)
-          }
+    const selection: ReleaseSelection = {}
+    const attempt = async (opts: ElideSetupActionOptions) => {
+      const release: ElideRelease = await core.group(
+        `📦 Installing Elide via ${installer}`,
+        async () =>
+          withSpan(`install.${installer}`, async () => {
+            switch (installer) {
+              case 'v1':
+              case 'v2':
+              case 'archive':
+                return downloadRelease(opts, selection)
+              case 'shell':
+                return installViaShell(effectiveOptions)
+              case 'msi':
+                return installViaMsi(effectiveOptions)
+              case 'pkg':
+                return installViaPkg(effectiveOptions)
+              case 'apt':
+                return installViaApt(effectiveOptions)
+              case 'rpm':
+                return installViaRpm(effectiveOptions)
+            }
+          })
+      )
+      selection.version ??= release.version
+      core.debug(`Release version: '${release.version.tag_name}'`)
+
+      // --- Post-install ---
+      const version: string = await core.group(
+        '✅ Verifying installation',
+        async () =>
+          withSpan('verify', async () => {
+            if (process.env.RUNNER_DEBUG === '1')
+              await postInstall(release.elidePath)
+            const ver = await obtainVersion(release.elidePath)
+
+            const isNightly = release.version.tag_name.startsWith('nightly-')
+            const isSymbolic = release.version.tag_name === 'latest'
+            if (
+              !isNightly &&
+              !isSymbolic &&
+              !versionMatchesTag(
+                ver,
+                release.version.tag_name.replace(/^v(?=\d)/, '')
+              )
+            ) {
+              if (effectiveOptions.installer === 'v2')
+                throw new Error(
+                  'Installed Elide version does not match the requested release'
+                )
+              core.warning(
+                `Elide version mismatch: expected '${release.version.tag_name}', but got '${ver}'`,
+                { title: 'Version Mismatch' }
+              )
+            }
+
+            core.info(`elide --version → ${ver}`)
+            return ver
+          })
+      )
+      return { release, version }
+    }
+
+    const install = async () => {
+      if (installer !== 'v2') return attempt(effectiveOptions)
+      try {
+        return await stageV2(effectiveOptions, attempt)
+      } catch (err) {
+        // Never retry from PATH, the unverified legacy CDN, or a different release.
+        installer = 'v1'
+        recordFallback(err)
+        const tag = selection.version?.tag_name ?? requested
+        core.warning(
+          `Installer v2 failed. Retrying ${tag} with v1 and required release verification.`,
+          { title: 'Elide installer fallback' }
+        )
+        return attempt({
+          ...effectiveOptions,
+          installer,
+          version: tag,
+          verify: 'true'
         })
-    )
-    core.debug(`Release version: '${release.version.tag_name}'`)
-
-    // --- Post-install ---
-    const version: string = await core.group(
-      '✅ Verifying installation',
-      async () =>
-        withSpan('verify', async () => {
-          if (process.env.RUNNER_DEBUG === '1')
-            await postInstall(release.elidePath)
-          const ver = await obtainVersion(release.elidePath)
-
-          const isNightly = release.version.tag_name.startsWith('nightly-')
-          const isSymbolic = release.version.tag_name === 'latest'
-          if (
-            !isNightly &&
-            !isSymbolic &&
-            !versionMatchesTag(
-              ver,
-              release.version.tag_name.replace(/^v(?=\d)/, '')
-            )
-          ) {
-            if (installer === 'rhun')
-              throw new Error('Rhun installed an unexpected Elide version')
-            core.warning(
-              `Elide version mismatch: expected '${release.version.tag_name}', but got '${ver}'`,
-              { title: 'Version Mismatch' }
-            )
-          }
-
-          if (
-            effectiveOptions.export_path === 'elide-only' &&
-            process.platform !== 'win32'
-          ) {
-            // Keep the host compiler and package managers ahead of bundled shims.
-            const bin = await mkdtemp(
-              join(process.env.RUNNER_TEMP || tmpdir(), 'elide-bin-')
-            )
-            await symlink(resolve(release.elidePath), join(bin, 'elide'))
-            core.addPath(bin)
-          } else if (effectiveOptions.export_path) {
-            core.addPath(release.elideBin)
-          }
-          core.info(`elide --version → ${ver}`)
-          return ver
-        })
-    )
-
+      }
+    }
+    const { release, version } = await install()
+    if (
+      effectiveOptions.export_path === 'elide-only' &&
+      process.platform !== 'win32'
+    ) {
+      // Keep the host compiler and package managers ahead of bundled shims.
+      const bin = await mkdtemp(
+        join(process.env.RUNNER_TEMP || tmpdir(), 'elide-bin-')
+      )
+      await symlink(resolve(release.elidePath), join(bin, 'elide'))
+      core.addPath(bin)
+    } else if (effectiveOptions.export_path) {
+      core.addPath(release.elideBin)
+    }
     // --- Set outputs ---
     const cached = release.cached ?? false
     const elapsed = Date.now() - startTime

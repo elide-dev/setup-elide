@@ -470,8 +470,15 @@ async function customRelease(
   )
 }
 
+// Shared only by the two attempts within one action invocation.
+export type ReleaseSelection = {
+  version?: ElideVersionInfo
+  attestation?: { tag: string; digests: Map<string, string> }
+}
+
 export async function downloadRelease(
-  options: ElideSetupActionOptions
+  options: ElideSetupActionOptions,
+  selection: ReleaseSelection = {}
 ): Promise<ElideRelease> {
   if (options.custom_url) {
     if (options.components.length || options.verify === 'true')
@@ -492,7 +499,9 @@ export async function downloadRelease(
     (semver && options.channel === 'release' && options.verify !== 'false')
   let version: ElideVersionInfo = { tag_name: pin, userProvided: true }
 
-  if (pin === 'latest') {
+  if (selection.version?.tag_name === pin && selection.version.immutable) {
+    version = selection.version
+  } else if (pin === 'latest') {
     version = await withSpan('resolve', () =>
       resolveLatestVersion(options.token, options.channel)
     )
@@ -517,6 +526,8 @@ export async function downloadRelease(
     }
   }
 
+  // Lock an automatic retry to the selected release even if latest moves.
+  selection.version = version
   const verify = options.verify !== 'false' && version.immutable === true
   if (options.verify === 'true' && !verify) {
     throw new Error(
@@ -531,7 +542,7 @@ export async function downloadRelease(
   if (version.immutable || options.components.length) {
     const hit = cachedRelease(options, version.tag_name, verify)
     if (hit) return hit
-    return installArchives(options, version, verify)
+    return installArchives(options, version, verify, selection)
   }
   return downloadLegacy(options, version)
 }

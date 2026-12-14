@@ -57,9 +57,11 @@ describe('action options', () => {
     expect(buildOptions({ export_path: false }).export_path).toBeFalsy()
   })
   it('requires immutable releases and ZIP selection with Rhun', () => {
-    expect(normalizeInstaller(' RHUN ')).toBe('rhun')
-    expect(validateInstallerForPlatform('rhun', 'linux').valid).toBe(true)
-    expect(buildOptions({ installer: 'rhun' }).verify).toBe('true')
+    expect(normalizeInstaller(' V1 ')).toBe('v1')
+    expect(normalizeInstaller(' V2 ')).toBe('v2')
+    expect(normalizeInstaller(' RHUN ')).toBe('v2')
+    expect(validateInstallerForPlatform('v2', 'linux').valid).toBe(true)
+    expect(buildOptions({ installer: 'v2' }).verify).toBe('true')
     for (const invalid of [
       { verify: 'false' },
       { version: 'local' },
@@ -67,7 +69,7 @@ describe('action options', () => {
       { channel: 'nightly' },
       { compression: 'xz' }
     ] as const) {
-      expect(() => buildOptions({ installer: 'rhun', ...invalid })).toThrow(
+      expect(() => buildOptions({ installer: 'v2', ...invalid })).toThrow(
         'Rhun'
       )
     }

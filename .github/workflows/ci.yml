@@ -84,11 +84,14 @@ jobs:
         continue-on-error: true
 
   test-no-gh:
-    name: "Test: Verified archive without GitHub CLI"
+    name: "Test: Verified v2 fallback without GitHub CLI"
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    container: node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+    container:
+      image: node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+      # Keep GitHub accessible but make the signed v2 bootstrap unavailable.
+      options: --add-host dl.elide.dev:127.0.0.1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,11 +104,13 @@ jobs:
         uses: ./
         with:
           version: '1.6.4'
+          installer: v2
           verify: 'true'
           export_path: elide-only
           telemetry: false
       - name: Verify signature, executable and isolated PATH
         run: |
+          test "${{ steps.install.outputs.installer }}" = v1
           test "${{ steps.install.outputs.verified }}" = true
           test "${{ steps.install.outputs.cached }}" = false
           test "$(ls -A "$(dirname "$(command -v elide)")")" = elide
@@ -119,9 +124,9 @@ jobs:
       matrix:
         include:
           # --- Linux AMD64 ---
-          - name: linux-amd64 (Rhun)
+          - name: linux-amd64 (v2, Rhun)
             runner: ubuntu-latest
-            installer: rhun
+            installer: v2
             version: '1.6.4'
             components: python
             verifier: api
@@ -139,9 +144,9 @@ jobs:
             installer: archive
             compression: xz
             version: '1.6.4'
-          - name: linux-amd64 (verified Python)
+          - name: linux-amd64 (v1, verified Python)
             runner: ubuntu-latest
-            installer: archive
+            installer: v1
             components: python
             version: '1.6.4'
             verify: 'true'
@@ -156,9 +161,9 @@ jobs:
           #   installer: rpm
 
           # --- Linux ARM64 ---
-          - name: linux-arm64 (Rhun)
+          - name: linux-arm64 (v2, Rhun)
             runner: ubuntu-24.04-arm
-            installer: rhun
+            installer: v2
             version: '1.6.4'
           - name: linux-arm64 (archive)
             runner: ubuntu-24.04-arm
@@ -168,9 +173,9 @@ jobs:
             installer: shell
 
           # --- macOS ARM64 ---
-          - name: macos-arm64 (Rhun)
+          - name: macos-arm64 (v2, Rhun)
             runner: macos-latest
-            installer: rhun
+            installer: v2
             version: '1.6.4'
           - name: macos-arm64 (archive)
             runner: macos-latest
@@ -183,9 +188,9 @@ jobs:
           #   installer: pkg
 
           # --- Windows AMD64 ---
-          - name: windows-amd64 (Rhun)
+          - name: windows-amd64 (v2, Rhun)
             runner: windows-latest
-            installer: rhun
+            installer: v2
             version: '1.6.4'
           - name: windows-amd64 (archive)
             runner: windows-latest
@@ -207,7 +212,7 @@ jobs:
             api.github.com:443
             github.com:443
             release-assets.githubusercontent.com:443
-            ${{ matrix.installer == 'rhun' && 'dl.elide.dev:443' || '' }}
+            ${{ matrix.installer == 'v2' && 'dl.elide.dev:443' || '' }}
 
       - name: "Setup: Checkout"
         id: checkout
@@ -229,7 +234,7 @@ jobs:
         shell: bash
         run: |
           elide --version
-          if [[ "${{ matrix.installer }}" == archive || "${{ matrix.installer }}" == rhun ]]; then
+          if [[ "${{ matrix.installer }}" == archive || "${{ matrix.installer }}" == v2 || "${{ matrix.installer }}" == v1 ]]; then
             test "${{ steps.test-action.outputs.installer }}" = "${{ matrix.installer }}"
             test "${{ steps.test-action.outputs.verified }}" = true
           fi

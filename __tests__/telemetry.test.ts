@@ -8,6 +8,7 @@ import {
   withSpan,
   stepTimings,
   recordResult,
+  recordFallback,
   reportError,
   flushTelemetry
 } from '../src/telemetry'
@@ -167,19 +168,37 @@ describe('PostHog and OpenTelemetry', () => {
     ).toBe(true)
   })
   it('reports the ZIP installer and bootstrap stage without child telemetry', async () => {
-    initTelemetry(true, { ...opts, installer: 'rhun' })
-    await withSpan('install.rhun', () =>
-      withSpan('bootstrap', async () => true)
-    )
-    recordResult('rhun', false, true)
+    initTelemetry(true, { ...opts, installer: 'v2' })
+    await withSpan('install.v2', () => withSpan('bootstrap', async () => true))
+    recordResult('v2', false, true)
     await flushTelemetry()
     expect(posthogEvent().properties).toMatchObject({
-      installer: 'rhun',
+      installer: 'v2',
       compression: 'zip',
       bootstrap_ms: expect.any(Number),
       verified: true
     })
     expect(calls).toHaveLength(2)
+  })
+  it('separates recovered v2 errors from failed installs', async () => {
+    initTelemetry(true, { ...opts, installer: 'v2' })
+    const error = new Error('download failed: secret-token')
+    await withSpan('bootstrap', async () => {
+      throw error
+    }).catch(recordFallback)
+    recordResult('v1', false, true)
+    await flushTelemetry()
+    const { properties } = posthogEvent()
+    expect(properties).toMatchObject({
+      installer: 'v1',
+      status: 'success',
+      fallback_from: 'v2',
+      fallback_stage: 'bootstrap',
+      fallback_reason: 'network',
+      verified: true
+    })
+    expect(properties.failed_stage).toBeUndefined()
+    expect(JSON.stringify(properties)).not.toContain('secret-token')
   })
   it('names only confirmed public organization repositories', async () => {
     const repository = {

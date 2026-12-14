@@ -11,7 +11,11 @@ import { checkDigest, sha256, verifyRelease } from './attestation'
 import { installRhun, prepareRhun } from './rhun'
 import { extractTar } from './extract'
 import { defaults, type ElideSetupActionOptions } from './options'
-import type { ElideVersionInfo, ElideRelease } from './releases'
+import type {
+  ElideVersionInfo,
+  ElideRelease,
+  ReleaseSelection
+} from './releases'
 
 type Options = ElideSetupActionOptions
 type Archive = { name: string; url: string }
@@ -28,7 +32,7 @@ export function selectArchives(
 ): Archive[] {
   // Prefer gzip on hosted runners. It decompresses faster than xz.
   const extensions =
-    options.os === 'windows' || options.installer === 'rhun'
+    options.os === 'windows' || options.installer === 'v2'
       ? ['zip']
       : options.compression === 'xz'
         ? ['txz', 'tgz']
@@ -74,7 +78,7 @@ function cachePath(options: Options, tag: string, verified: boolean) {
     options.channel,
     platform(options),
     verified,
-    ...(options.installer === 'rhun' ? ['rhun-zip-v1'] : []),
+    ...(options.installer === 'v2' ? ['rhun-zip-v1'] : []),
     ...options.components
   ]
   const digest = createHash('sha256').update(JSON.stringify(key)).digest('hex')
@@ -125,7 +129,8 @@ async function downloadArchives(
   tag: string,
   options: Options,
   verified: boolean,
-  dir: string
+  dir: string,
+  selection: ReleaseSelection
 ) {
   const downloads = archives.map(async archive => {
     const step = archive.name.startsWith('elide.python.')
@@ -143,19 +148,23 @@ async function downloadArchives(
   // Wait for all writes before cleaning up, even if a transfer or verification fails.
   const results = await Promise.allSettled([
     verified
-      ? withSpan('attestation', () =>
-          verifyRelease(tag, options.token, options.verifier)
-        )
+      ? selection.attestation?.tag === tag
+        ? selection.attestation.digests
+        : withSpan('attestation', () =>
+            verifyRelease(tag, options.token, options.verifier)
+          )
       : undefined,
-    options.installer === 'rhun'
+    options.installer === 'v2'
       ? withSpan('bootstrap', () => prepareRhun(dir, tag))
       : undefined,
     ...downloads
   ] as const)
   const [attestation, bootstrap, ...downloadsDone] = results
   if (attestation.status === 'rejected') throw attestation.reason
-  if (bootstrap.status === 'rejected') throw bootstrap.reason
+  // Reuse only successful proof for this tag. Hash every new download independently.
   const digests = attestation.value
+  if (digests) selection.attestation = { tag, digests }
+  if (bootstrap.status === 'rejected') throw bootstrap.reason
   const files = downloadsDone.map(result => {
     if (result.status === 'rejected') throw result.reason
     const { name, digest } = result.value
@@ -168,10 +177,11 @@ async function downloadArchives(
 export async function installArchives(
   options: Options,
   version: ElideVersionInfo,
-  verified: boolean
+  verified: boolean,
+  selection: ReleaseSelection = {}
 ) {
   const tag = version.tag_name
-  if (options.installer === 'rhun' && !verified)
+  if (options.installer === 'v2' && !verified)
     throw new Error('Rhun requires verified release archives')
   let archives = selectArchives(options, version)
   if (
@@ -207,7 +217,8 @@ export async function installArchives(
       tag,
       options,
       verified,
-      work
+      work,
+      selection
     )
     if (verified)
       core.info('🔏 GitHub release attestation and SHA-256 digests verified')

@@ -70,7 +70,7 @@ export type ElideChannel = 'nightly' | 'preview' | 'release'
  * Recognized installer methods.
  */
 export type InstallerMethod =
-  'archive' | 'rhun' | 'shell' | 'msi' | 'pkg' | 'apt' | 'rpm'
+  'archive' | 'v1' | 'v2' | 'shell' | 'msi' | 'pkg' | 'apt' | 'rpm'
 
 /**
  * Describes the interface provided by setup action configuration, once interpreted and once
@@ -88,7 +88,7 @@ export interface ElideSetupActionOptions {
   // Release channel: 'release' (default), 'preview', or 'nightly'.
   channel: ElideChannel
 
-  // Installation method: 'archive' (default), 'rhun', 'shell', 'msi', 'pkg', 'apt', or 'rpm'.
+  // Installation method: 'archive' (default), 'v1', 'v2', 'shell', 'msi', 'pkg', 'apt', or 'rpm'.
   installer: InstallerMethod
 
   // Whether to setup Elide on the PATH; defaults to `true`.
@@ -165,8 +165,11 @@ export const defaults: ElideSetupActionOptions = {
  */
 export function normalizeInstaller(value: string): InstallerMethod {
   switch (value.trim().toLowerCase()) {
+    case 'v1':
+      return 'v1'
     case 'rhun':
-      return 'rhun'
+    case 'v2':
+      return 'v2'
     case 'archive':
       return 'archive'
     case 'shell':
@@ -194,7 +197,8 @@ export function validateInstallerForPlatform(
 ): { valid: boolean; reason?: string } {
   switch (installer) {
     case 'archive':
-    case 'rhun':
+    case 'v1':
+    case 'v2':
     case 'shell':
       return { valid: true }
     case 'msi':
@@ -290,7 +294,7 @@ export function normalizeArch(arch: string): 'amd64' | 'aarch64' {
 export default function buildOptions(
   opts?: Partial<ElideSetupActionOptions>
 ): ElideSetupActionOptions {
-  if (opts?.installer === 'rhun') {
+  if (opts?.installer === 'v2') {
     if (
       opts.custom_url ||
       opts.version === 'local' ||
@@ -305,7 +309,7 @@ export default function buildOptions(
   return {
     ...defaults,
     ...opts,
-    ...(opts?.installer === 'rhun' && { verify: 'true' as const }),
+    ...(opts?.installer === 'v2' && { verify: 'true' as const }),
     components: parseComponents((opts?.components ?? []).join(',')),
     // force-normalize the OS and arch
     os: normalizeOs(opts?.os || defaults.os),

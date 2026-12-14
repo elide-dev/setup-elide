@@ -83,7 +83,7 @@ function start(
     installer: options.installer,
     channel: options.channel,
     verify: options.verify,
-    compression: options.installer === 'rhun' ? 'zip' : options.compression,
+    compression: options.installer === 'v2' ? 'zip' : options.compression,
     python: options.components.includes('python'),
     status: 'success',
     cached: false,
@@ -147,6 +147,19 @@ function errorType(err: NodeJS.ErrnoException) {
   if (/rate limit/i.test(err.message)) return 'rate_limit'
   if (/download|fetch|network/i.test(err.message)) return 'network'
   return 'install'
+}
+
+export function recordFallback(error: unknown) {
+  if (!current) return
+  const { properties } = current
+  properties.fallback_from = 'v2'
+  properties.fallback_stage = properties.failed_stage ?? 'install'
+  properties.fallback_reason = errorType(
+    error instanceof Error ? error : new Error()
+  )
+  delete properties.failed_stage
+  properties.installer = 'v1'
+  properties.compression = 'auto'
 }
 
 export function reportError(err: Error) {
