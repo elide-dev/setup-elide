@@ -1,7 +1,7 @@
 import { mkdtemp, readdir, readlink, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, it, expect, beforeEach, jest, mock } from 'bun:test'
+import { describe, it, expect, beforeEach, jest, mock, spyOn } from 'bun:test'
 
 // Create mock functions
 const execMock = jest.fn().mockResolvedValue(0)
@@ -92,6 +92,11 @@ mock.module('../src/telemetry', () => ({
   reportError: reportErrorMock,
   flushTelemetry: flushTelemetryMock,
   withSpan: withSpanMock,
+  stepTimings: () =>
+    new Map([
+      ['download.runtime', 1500],
+      ['extract', 880]
+    ]),
   recordResult: recordResultMock
 }))
 
@@ -336,6 +341,8 @@ describe('action', () => {
       '🔍 Installation details',
       expect.stringContaining('Release attestation')
     )
+    expect(summaryMock.addDetails.mock.calls[0][1]).toContain('1.5s')
+    expect(summaryMock.addDetails.mock.calls[0][1]).toContain('880ms')
     expect(summaryMock.write).toHaveBeenCalled()
   })
 
@@ -398,6 +405,61 @@ describe('action', () => {
       expect.stringContaining('Cannot verify')
     )
   })
+
+  it('routes Rhun through verified release lookup even when Elide is on PATH', async () => {
+    whichMock.mockResolvedValueOnce('/bin/elide')
+    await main.run({
+      installer: 'rhun',
+      version: '1.0.0',
+      components: ['python']
+    })
+    expect(obtainVersionMock).not.toHaveBeenCalled()
+    expect(setFailedMock).toHaveBeenCalledWith(
+      expect.stringContaining('Cannot verify')
+    )
+    expect(withSpanMock).toHaveBeenCalledWith(
+      'install.rhun',
+      expect.any(Function)
+    )
+  })
+
+  for (const mismatch of [false, true]) {
+    it(
+      mismatch
+        ? 'blocks PATH export on a Rhun version mismatch'
+        : 'reports the Rhun installer and signature',
+      async () => {
+        const releases = await import('../src/releases')
+        const download = spyOn(releases, 'downloadRelease').mockResolvedValue({
+          elideBin: '/tmp/bin',
+          elidePath: '/tmp/bin/elide',
+          elideHome: '/tmp',
+          version: { tag_name: 'v1.6.4', userProvided: true },
+          verified: true,
+          cached: true
+        })
+        try {
+          obtainVersionMock.mockResolvedValueOnce(mismatch ? '1.6.3' : '1.6.4')
+          await main.run({ installer: 'rhun', version: '1.6.4' })
+          if (mismatch) {
+            expect(setFailedMock).toHaveBeenCalledWith(
+              'Rhun installed an unexpected Elide version'
+            )
+            expect(addPathMock).not.toHaveBeenCalled()
+            expect(setOutputMock).not.toHaveBeenCalled()
+          } else {
+            expect(setOutputMock).toHaveBeenCalledWith('installer', 'rhun')
+            expect(summaryMock.addDetails.mock.calls[0][1]).toContain(
+              'Rhun signature'
+            )
+            expect(setFailedMock).not.toHaveBeenCalled()
+          }
+        } finally {
+          download.mockRestore()
+        }
+      }
+    )
+  }
 
   it('should use shell installer when specified', async () => {
     setupMocks()

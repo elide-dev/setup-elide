@@ -15,6 +15,7 @@ import type { ElideSetupActionOptions, InstallerMethod } from './options'
 type Stage =
   | 'install'
   | 'download'
+  | 'bootstrap'
   | 'attestation'
   | 'hash'
   | 'extract'
@@ -82,7 +83,7 @@ function start(
     installer: options.installer,
     channel: options.channel,
     verify: options.verify,
-    compression: options.compression,
+    compression: options.installer === 'rhun' ? 'zip' : options.compression,
     python: options.components.includes('python'),
     status: 'success',
     cached: false,
@@ -93,12 +94,19 @@ function start(
 
 let current: ReturnType<typeof start> | undefined
 
+// Keep local job-summary timings available even when all export is disabled.
+const timings = new Map<string, number>()
+export function stepTimings(): ReadonlyMap<string, number> {
+  return timings
+}
+
 export function initTelemetry(
   enabled: boolean,
   options: ElideSetupActionOptions,
   started = Date.now()
 ) {
   current = undefined
+  timings.clear()
   const env = process.env
   if (
     !enabled ||
@@ -157,25 +165,30 @@ export async function withSpan<T>(
   fn: () => Promise<T>
 ): Promise<T> {
   const state = current
-  if (!state) return fn()
   const stage = name.split('.', 1)[0]
-  const parent = trace.setSpan(ROOT_CONTEXT, active.getStore() ?? state.root)
-  const span = state.tracer.startSpan(name, {}, parent)
+  const span = state?.tracer.startSpan(
+    name,
+    {},
+    trace.setSpan(ROOT_CONTEXT, active.getStore() ?? state.root)
+  )
   const start = performance.now()
   try {
-    return await active.run(span, fn)
+    return span ? await active.run(span, fn) : await fn()
   } catch (error) {
-    span.setStatus({ code: SpanStatusCode.ERROR })
-    state.properties.failed_stage ??= stage
+    span?.setStatus({ code: SpanStatusCode.ERROR })
+    if (state) state.properties.failed_stage ??= stage
     throw error
   } finally {
-    span.end()
-    const key = stage + '_ms'
+    span?.end()
     const elapsed = Math.round(performance.now() - start)
-    // Parallel runtime and overlay transfers overlap. Report the longest transfer.
-    const previous = Number(state.properties[key] ?? 0)
-    state.properties[key] =
-      stage === 'download' ? Math.max(previous, elapsed) : previous + elapsed
+    timings.set(name, (timings.get(name) ?? 0) + elapsed)
+    if (state) {
+      // Parallel runtime and overlay transfers overlap. Report the longest transfer.
+      const key = stage + '_ms'
+      const previous = Number(state.properties[key] ?? 0)
+      state.properties[key] =
+        stage === 'download' ? Math.max(previous, elapsed) : previous + elapsed
+    }
   }
 }
 

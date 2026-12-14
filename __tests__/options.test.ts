@@ -56,6 +56,22 @@ describe('action options', () => {
     expect(buildOptions({ export_path: true }).export_path).toBeTruthy()
     expect(buildOptions({ export_path: false }).export_path).toBeFalsy()
   })
+  it('requires immutable releases and ZIP selection with Rhun', () => {
+    expect(normalizeInstaller(' RHUN ')).toBe('rhun')
+    expect(validateInstallerForPlatform('rhun', 'linux').valid).toBe(true)
+    expect(buildOptions({ installer: 'rhun' }).verify).toBe('true')
+    for (const invalid of [
+      { verify: 'false' },
+      { version: 'local' },
+      { custom_url: 'https://example.org' },
+      { channel: 'nightly' },
+      { compression: 'xz' }
+    ] as const) {
+      expect(() => buildOptions({ installer: 'rhun', ...invalid })).toThrow(
+        'Rhun'
+      )
+    }
+  })
   it('should default installer to archive', () => {
     expect(buildOptions().installer).toEqual('archive')
     expect(buildOptions({}).installer).toEqual('archive')

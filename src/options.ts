@@ -70,7 +70,7 @@ export type ElideChannel = 'nightly' | 'preview' | 'release'
  * Recognized installer methods.
  */
 export type InstallerMethod =
-  'archive' | 'shell' | 'msi' | 'pkg' | 'apt' | 'rpm'
+  'archive' | 'rhun' | 'shell' | 'msi' | 'pkg' | 'apt' | 'rpm'
 
 /**
  * Describes the interface provided by setup action configuration, once interpreted and once
@@ -88,7 +88,7 @@ export interface ElideSetupActionOptions {
   // Release channel: 'release' (default), 'preview', or 'nightly'.
   channel: ElideChannel
 
-  // Installation method: 'archive' (default), 'shell', 'msi', 'pkg', 'apt', or 'rpm'.
+  // Installation method: 'archive' (default), 'rhun', 'shell', 'msi', 'pkg', 'apt', or 'rpm'.
   installer: InstallerMethod
 
   // Whether to setup Elide on the PATH; defaults to `true`.
@@ -165,6 +165,8 @@ export const defaults: ElideSetupActionOptions = {
  */
 export function normalizeInstaller(value: string): InstallerMethod {
   switch (value.trim().toLowerCase()) {
+    case 'rhun':
+      return 'rhun'
     case 'archive':
       return 'archive'
     case 'shell':
@@ -192,6 +194,7 @@ export function validateInstallerForPlatform(
 ): { valid: boolean; reason?: string } {
   switch (installer) {
     case 'archive':
+    case 'rhun':
     case 'shell':
       return { valid: true }
     case 'msi':
@@ -287,9 +290,22 @@ export function normalizeArch(arch: string): 'amd64' | 'aarch64' {
 export default function buildOptions(
   opts?: Partial<ElideSetupActionOptions>
 ): ElideSetupActionOptions {
+  if (opts?.installer === 'rhun') {
+    if (
+      opts.custom_url ||
+      opts.version === 'local' ||
+      (opts.channel && opts.channel !== 'release')
+    )
+      throw new Error('Rhun requires an official Elide release')
+    if (opts.verify === 'false')
+      throw new Error('Rhun requires release verification')
+    if (opts.compression && opts.compression !== 'auto')
+      throw new Error('Rhun selects ZIP archives. Leave compression on auto.')
+  }
   return {
     ...defaults,
     ...opts,
+    ...(opts?.installer === 'rhun' && { verify: 'true' as const }),
     components: parseComponents((opts?.components ?? []).join(',')),
     // force-normalize the OS and arch
     os: normalizeOs(opts?.os || defaults.os),

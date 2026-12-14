@@ -70,6 +70,22 @@ mock.module('../src/command', () => ({
   elideInfo: jest.fn()
 }))
 
+const digestOf = (value: string) =>
+  createHash('sha256').update(value).digest('hex')
+const testBuilder = `#!/bin/sh
+set -eu
+test "$*" = "--verify release.gpg installer.exe"
+test -s release.gpg
+grep -q '^# signed$' installer.exe
+`
+mock.module('../src/rhun-trust.json', () => ({
+  default: {
+    builder: 'https://example.org/rhun.exe',
+    sha256: digestOf(testBuilder),
+    publicKey: Buffer.from('test key').toString('base64')
+  }
+}))
+
 const {
   downloadRelease,
   resolveLatestVersion,
@@ -807,6 +823,146 @@ echo '${signed()}'
   afterEach(async () => {
     Object.assign(process.env, original)
     await rm(root, { recursive: true, force: true })
+  })
+
+  describe('verified Rhun bootstrap', () => {
+    const rhun = buildOptions({ ...options, installer: 'rhun' })
+    const zip = 'elide.linux-amd64.zip'
+    const overlay = 'elide.python.linux-amd64.zip'
+    const plan = {
+      signed: true,
+      name: 'Elide',
+      version: '1.6.4',
+      os: 'linux',
+      arch: 'amd64',
+      add_path: false,
+      register: false,
+      telemetry: null,
+      format: 'zip',
+      sha256: digestOf(zip),
+      components: [{ name: 'python', format: 'zip', sha256: digestOf(overlay) }]
+    }
+    let builder: string, json: string, signedInstaller: boolean
+    beforeEach(async () => {
+      builder = testBuilder
+      signedInstaller = true
+      json = JSON.stringify(plan)
+      const zipAssets = [zip, overlay].map(name => ({
+        name,
+        browser_download_url: 'https://example.org/' + name
+      }))
+      requestMock.mockResolvedValue({ data: { ...release, assets: zipAssets } })
+      const subject = zipAssets.map(({ name }) => ({
+        name,
+        digest: { sha256: digestOf(name) }
+      }))
+      await writeFile(
+        join(root, 'gh'),
+        `#!/bin/sh\necho '${signed({ ...statement, subject })}'\n`
+      )
+      downloadToolMock.mockImplementation(async (url: string, file: string) => {
+        const name = url.split('/').pop()!
+        const script = `#!/bin/sh
+${signedInstaller ? '# signed' : '# unsigned'}
+set -eu
+test "$1 $2 $3 $4" = "--noninteractive --no-banner --no-path --no-telemetry"
+test "$INSTALLER_TELEMETRY" = 0
+test -z "\${GITHUB_TOKEN-}\${GITHUB_OUTPUT-}"
+home=\${5#--install-dir=}
+test "$6" = --archive
+test -f "$7"
+test -f "\${8#--with-python=}"
+if [ "$#" -eq 10 ]; then
+  test "$9" = --plan
+  echo '${json}'
+  exit
+fi
+mkdir -p "$home/bin" "$home/conf/components"
+touch "$home/bin/elide"
+printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
+`
+        await writeFile(
+          file,
+          name === 'rhun.exe'
+            ? builder
+            : name === 'installer.exe'
+              ? script
+              : name
+        )
+        return file
+      })
+    })
+    it('authenticates the installer, checks ZIPs and reuses only its own cache', async () => {
+      const first = await downloadRelease(rhun)
+      expect(first).toMatchObject({ cached: false, verified: true })
+      expect(downloadToolMock).toHaveBeenCalledTimes(4)
+      expect(downloadToolMock).toHaveBeenCalledWith(
+        'https://dl.elide.dev/artifacts/release/1.6.4/installer/installer.exe',
+        expect.any(String)
+      )
+      expect(extractZipMock).not.toHaveBeenCalled()
+      expect(cachedRelease(options, tag, true)).toBeUndefined()
+      expect((await downloadRelease(rhun)).cached).toBe(true)
+      expect(downloadToolMock).toHaveBeenCalledTimes(4)
+    })
+    it('refuses a modified builder before executing it', async () => {
+      builder = 'exit 0'
+      await expect(downloadRelease(rhun)).rejects.toThrow('builder SHA-256')
+      expect(cachedRelease(rhun, tag, true)).toBeUndefined()
+    })
+    it('rejects a failed installer signature check', async () => {
+      signedInstaller = false
+      await expect(downloadRelease(rhun)).rejects.toThrow(
+        'signature verification failed'
+      )
+    })
+    it('rejects malformed plan output', async () => {
+      json = '::error::do not echo this'
+      await expect(downloadRelease(rhun)).rejects.toThrow(
+        /^Invalid Rhun install plan$/
+      )
+    })
+    for (const [field, value] of Object.entries({
+      signed: false,
+      name: 'Other',
+      version: '1.2.3',
+      arch: 'arm64',
+      add_path: true,
+      register: true,
+      telemetry: 'enabled',
+      format: 'tgz',
+      sha256: digestOf('different'),
+      components: [{ ...plan.components[0], sha256: 'wrong' }]
+    })) {
+      it('checks the Rhun plan field ' + field, async () => {
+        json = JSON.stringify({ ...plan, [field]: value })
+        await expect(downloadRelease(rhun)).rejects.toThrow(
+          'signed plan does not match'
+        )
+        expect(cachedRelease(rhun, tag, true)).toBeUndefined()
+      })
+    }
+    it('rejects unverified archives and unsupported releases', async () => {
+      const { installArchives } = await import('../src/archives')
+      const { prepareRhun } = await import('../src/rhun')
+      await expect(
+        installArchives(rhun, { tag_name: tag, userProvided: true }, false)
+      ).rejects.toThrow('verified release')
+      await expect(prepareRhun(root, '../other')).rejects.toThrow(
+        'versioned release'
+      )
+      expect(downloadToolMock).not.toHaveBeenCalled()
+    })
+    it('does not downgrade on a bootstrap download error', async () => {
+      downloadToolMock
+        .mockResolvedValueOnce('unused')
+        .mockResolvedValueOnce('unused')
+        .mockRejectedValueOnce(new Error('builder download failed'))
+      await expect(downloadRelease(rhun)).rejects.toThrow(
+        'builder download failed'
+      )
+      expect(cachedRelease(rhun, tag, true)).toBeUndefined()
+    })
   })
 
   it('prefers gzip by default and xz on request, with per-component fallback', () => {

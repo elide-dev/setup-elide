@@ -27,7 +27,7 @@ inputs:
     default: 'auto'
 
   verify:
-    description: 'Check GitHub release attestations for archives (auto, true, false)'
+    description: 'Check GitHub release attestations (auto, true, false). Rhun requires verification.'
     required: false
     default: 'auto'
 
@@ -45,7 +45,7 @@ inputs:
     required: false
 
   installer:
-    description: 'Installation method: archive, shell, msi, pkg, apt, or rpm'
+    description: 'Installation method: archive, rhun (experimental), shell, msi, pkg, apt, or rpm'
     required: false
     default: 'archive'
 

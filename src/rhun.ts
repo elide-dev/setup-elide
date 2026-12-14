@@ -1,0 +1,145 @@
+import * as core from '@actions/core'
+import * as toolCache from '@actions/tool-cache'
+import { execFile } from 'node:child_process'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { promisify } from 'node:util'
+import { sha256 } from './attestation'
+import type { Component } from './options'
+import { withSpan } from './telemetry'
+import trust from './rhun-trust.json' with { type: 'json' }
+
+const run = promisify(execFile)
+const windows = process.platform === 'win32'
+
+// Keep command files, tokens and the runner's telemetry settings out of the
+// child. The action owns PATH, the GitHub summary and all telemetry.
+async function invoke(
+  work: string,
+  file: string,
+  args: string[],
+  phase: string
+) {
+  const exe = join(work, file)
+  try {
+    const { stdout } = await run(
+      windows ? exe : '/bin/sh',
+      windows ? args : [exe, ...args],
+      {
+        cwd: work,
+        env: {
+          HOME: work,
+          TMPDIR: work,
+          TMP: work,
+          TEMP: work,
+          ...(windows
+            ? { SystemRoot: process.env.SystemRoot, USERPROFILE: work }
+            : { PATH: '/usr/bin:/bin' }),
+          INSTALLER_TELEMETRY: '0'
+        },
+        timeout: 300000,
+        windowsHide: true
+      }
+    )
+    return stdout
+  } catch (error) {
+    // Do not forward child output as runner commands.
+    throw new Error(
+      `Rhun ${phase} failed. Check the release, runner platform and available disk space.`,
+      { cause: error }
+    )
+  }
+}
+
+// Pin the builder independently of the CDN. Its --verify checks the actual
+// executable image and the signed descriptor before any installer code runs.
+export async function prepareRhun(dir: string, tag: string) {
+  const version = tag.replace(/^v/, '')
+  if (!/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version))
+    throw new Error('Rhun needs a versioned release')
+  const work = resolve(dir, 'bootstrap')
+  await mkdir(work)
+  const installerUrl = `https://dl.elide.dev/artifacts/release/${version}/installer/installer.exe`
+  const results = await Promise.allSettled([
+    toolCache.downloadTool(trust.builder, join(work, 'rhun.exe')),
+    toolCache.downloadTool(installerUrl, join(work, 'installer.exe')),
+    writeFile(join(work, 'release.gpg'), Buffer.from(trust.publicKey, 'base64'))
+  ])
+  for (const result of results) {
+    if (result.status === 'rejected') throw result.reason
+  }
+  if ((await sha256(join(work, 'rhun.exe'))) !== trust.sha256)
+    throw new Error('Rhun builder SHA-256 digest mismatch')
+  await invoke(
+    work,
+    'rhun.exe',
+    ['--verify', 'release.gpg', 'installer.exe'],
+    'installer signature verification'
+  )
+  return work
+}
+
+type Archive = { file: string; digest: string }
+export async function installRhun(
+  work: string,
+  tag: string,
+  platform: string,
+  components: Component[],
+  files: Archive[],
+  home: string
+) {
+  const args = [
+    '--noninteractive',
+    '--no-banner',
+    '--no-path',
+    '--no-telemetry',
+    '--install-dir=' + resolve(home),
+    '--archive',
+    resolve(files[0].file),
+    ...components.map(
+      (component, i) => `--with-${component}=${resolve(files[i + 1].file)}`
+    )
+  ]
+  // Bind the signed plan to the exact GitHub assets. No remote package
+  // resolution or second download is needed, including for overlays.
+  const json = await invoke(
+    work,
+    'installer.exe',
+    [...args, '--plan', '--json'],
+    'planning'
+  )
+  let plan
+  try {
+    plan = JSON.parse(json)
+  } catch {
+    throw new Error('Invalid Rhun install plan')
+  }
+  if (
+    plan?.signed !== true ||
+    plan.name !== 'Elide' ||
+    plan.version !== tag.replace(/^v/, '') ||
+    `${plan.os}-${plan.arch}` !== platform ||
+    plan.add_path !== false ||
+    plan.register !== false ||
+    plan.telemetry != null ||
+    plan.format !== 'zip' ||
+    plan.sha256 !== files[0].digest ||
+    !Array.isArray(plan.components) ||
+    plan.components.length !== components.length ||
+    components.some((name, i) => {
+      const item = plan.components[i]
+      return (
+        item?.name !== name ||
+        item.format !== 'zip' ||
+        item.sha256 !== files[i + 1].digest
+      )
+    })
+  )
+    throw new Error(
+      'Rhun signed plan does not match the verified Elide release'
+    )
+  core.info('🧳 Rhun installer signature and release plan verified')
+  await withSpan('extract', () =>
+    invoke(work, 'installer.exe', args, 'installation')
+  )
+}

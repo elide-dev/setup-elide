@@ -6,6 +6,7 @@ import buildOptions from '../src/options'
 import {
   initTelemetry,
   withSpan,
+  stepTimings,
   recordResult,
   reportError,
   flushTelemetry
@@ -92,6 +93,14 @@ describe('runner policy', () => {
       }
     )
   }
+  it('keeps local timings per run when telemetry is off', async () => {
+    initTelemetry(false, opts)
+    await withSpan('bootstrap', async () => 1)
+    expect(stepTimings().get('bootstrap')).toBeNumber()
+    initTelemetry(false, opts)
+    expect(stepTimings().size).toBe(0)
+    expect(calls).toHaveLength(0)
+  })
   it('respects opt-outs before initializing either exporter', async () => {
     initTelemetry(false, opts)
     await flushTelemetry()
@@ -156,6 +165,21 @@ describe('PostHog and OpenTelemetry', () => {
     expect(
       otlp.body.includes(Buffer.from(event.properties.trace_id, 'hex'))
     ).toBe(true)
+  })
+  it('reports the ZIP installer and bootstrap stage without child telemetry', async () => {
+    initTelemetry(true, { ...opts, installer: 'rhun' })
+    await withSpan('install.rhun', () =>
+      withSpan('bootstrap', async () => true)
+    )
+    recordResult('rhun', false, true)
+    await flushTelemetry()
+    expect(posthogEvent().properties).toMatchObject({
+      installer: 'rhun',
+      compression: 'zip',
+      bootstrap_ms: expect.any(Number),
+      verified: true
+    })
+    expect(calls).toHaveLength(2)
   })
   it('names only confirmed public organization repositories', async () => {
     const repository = {

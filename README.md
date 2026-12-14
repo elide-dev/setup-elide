@@ -36,10 +36,29 @@ The archive installer downloads the base runtime and Python overlay concurrently
 
 `components` accepts one name per line or a comma-separated string. GitHub passes action inputs as strings, so use a YAML block scalar as shown above. Names are case-insensitive and duplicates are ignored. Currently `python` is the only supported component. Unknown names and missing overlays fail the install.
 
+### Experimental Rhun installer
+
+Try the [Rhun](https://github.com/elide-dev/rhun) bootstrap on `main` ahead of RC2. The default installer is still `archive`.
+
+```yaml
+- uses: elide-dev/setup-elide@main
+  with:
+    installer: rhun
+    version: '1.6.4'
+    components: python
+    export_path: elide-only
+```
+
+Omit `components` for just the runtime. Rhun needs a signed Elide installer built with the matching Rhun version and an immutable GitHub release with ZIP assets for your platform. Use `channel: release` and `compression: auto`. Custom URLs, local installations and `verify: 'false'` are unsupported.
+
+On a cold install the action downloads the Rhun builder, signed installer, runtime ZIP and optional Python ZIP in parallel. It checks the builder against a pinned SHA-256, then uses that builder and the Elide release public key to verify the installer **before executing it**. The action checks the ZIPs against the GitHub release attestation and matches Rhun's signed plan to the version, platform, components and digests. A failed check stops installation.
+
+Rhun unpacks the verified local files without prompting, modifying shell profiles or sending its own telemetry. The action manages PATH, the job summary and [telemetry](#telemetry). Rhun uses a separate tool cache. Pin a version to reuse verified installations without network requests.
+
 ### Release verification
 
 - `auto` (default) checks immutable GitHub release archives. A failed check stops the install. Legacy archives without immutable release metadata emit a warning. Existing binaries, custom URLs, package installers, and shell scripts do not get this check.
-- `'true'` requires an immutable release from `elide-dev/elide`. It rejects custom URLs, non-archive installers, and `version: local`. It bypasses existing binaries on `PATH`.
+- `'true'` requires an immutable release from `elide-dev/elide`. It supports `archive` and `rhun` and rejects custom URLs and `version: local`. It bypasses existing binaries on `PATH`.
 - `'false'` opts out of attestation verification.
 
 By default, `verifier: auto` uses [`gh release verify`](https://cli.github.com/manual/gh_release_verify). If GitHub CLI is missing or lacks the required command or flag, the action uses its built-in verifier. Authentication errors, network failures, invalid signatures and malformed results stop the install.
@@ -86,6 +105,7 @@ Other configurations can require additional endpoints. Allow only the ones you u
 | --- | --- |
 | `verifier: auto` with a compatible GitHub CLI | `tuf-repo.github.com:443` for GitHub's Sigstore trust material and a GitHub-provided storage host for the attestation bundle. We observed `tmaproduction.blob.core.windows.net:443`. The host can vary, so audit your runner or use `verifier: api`. |
 | [Telemetry](#telemetry) on GitHub-hosted runners | `w.elide.events:443` for install events and traces by default, or only your configured OTLP collector's host and port. Self-hosted runners skip both. |
+| `installer: rhun` | Add `dl.elide.dev:443` for the signed Elide installer. The pinned Rhun builder and ZIPs use the GitHub release hosts above. |
 | Legacy CDN archives, MSI, PKG or RPM | `elide.zip:443` for packages and any redirect targets. Package managers may also contact configured repositories. |
 | APT | `keys.elide.dev:443` for the signing key, `dl.elide.dev:443` for the package repository and the runner's configured APT mirrors for index updates and dependencies. |
 | Shell installer | `dl.elide.dev:443` for the script. Depending on platform and release, the script can use GitHub release hosts, `dist.elide.zip:443` or `elide.zip:443` for downloads. Audit the script's requests before enforcing a policy. |
@@ -188,6 +208,7 @@ The `installer` input controls how Elide is installed. The default (`archive`) u
 | Installer | Platforms | Description |
 |---|---|---|
 | `archive` | All | Download and extract a `.tgz`/`.txz`/`.zip` archive (default) |
+| `rhun` | All | [Experimental verified Rhun bootstrap](#experimental-rhun-installer) with ZIP extraction |
 | `shell` | All | Run the official install script (`install.sh` or `install.ps1`) |
 | `apt` | Linux (Debian/Ubuntu) | Install via the Elide apt repository |
 | `rpm` | Linux (RHEL/Fedora) | Install via `.rpm` package |
@@ -240,7 +261,7 @@ The action sends one `setup-elide.install` event and a matching OpenTelemetry tr
 
 - The event records the platform, installer, channel, compression preference, Python selection, verification and cache status, outcome, failure stage and error category. It excludes actor names, paths, custom URLs, raw error messages, stack traces and tokens.
 - Public organization repositories are identified by name when the GitHub event confirms their visibility and owner type. Other repository and owner names are hashed separately with SHA-256. These stable identifiers are pseudonymous and can be matched against known names.
-- Timings include end-to-end setup, installation, release resolution, downloads, hashing, attestation, extraction and version checks when performed. The installation time includes downloads. Parallel downloads have separate spans and the event reports the longest transfer. Total time excludes telemetry export.
+- Timings include end-to-end setup, installation, release resolution, Rhun bootstrap, downloads, hashing, attestation, extraction and version checks when performed. The installation time includes downloads. Parallel downloads have separate spans and the event reports the longest transfer. Total time excludes telemetry export.
 
 ### Route traces to your own collector
 
@@ -257,7 +278,7 @@ Configure an OTLP/HTTP endpoint to receive traces exclusively. The action skips 
 
 ## GitHub Integration
 
-Setup groups configuration, installation, and runtime checks into collapsible log sections. The job summary shows the installed version, components, cache status, verification, and elapsed time. Expand **🔍 Installation details** for the channel, platform, installer, and executable path. Runner debug mode also runs `elide info`.
+Setup groups configuration, installation, and runtime checks into collapsible log sections. The job summary shows the installed version, components, cache status, verification, and elapsed time. Expand **🔍 Installation details** for the channel, platform, installer, executable path and per-stage timings. Timings are available even with telemetry disabled. Transfers and verification overlap, so their durations can add up to more than the elapsed time. Runner debug mode also runs `elide info`.
 
 ## What is Elide?
 

@@ -8,6 +8,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { checkDigest, sha256, verifyRelease } from './attestation'
+import { installRhun, prepareRhun } from './rhun'
 import { extractTar } from './extract'
 import { defaults, type ElideSetupActionOptions } from './options'
 import type { ElideVersionInfo, ElideRelease } from './releases'
@@ -27,7 +28,7 @@ export function selectArchives(
 ): Archive[] {
   // Prefer gzip on hosted runners. It decompresses faster than xz.
   const extensions =
-    options.os === 'windows'
+    options.os === 'windows' || options.installer === 'rhun'
       ? ['zip']
       : options.compression === 'xz'
         ? ['txz', 'tgz']
@@ -73,6 +74,7 @@ function cachePath(options: Options, tag: string, verified: boolean) {
     options.channel,
     platform(options),
     verified,
+    ...(options.installer === 'rhun' ? ['rhun-zip-v1'] : []),
     ...options.components
   ]
   const digest = createHash('sha256').update(JSON.stringify(key)).digest('hex')
@@ -145,17 +147,22 @@ async function downloadArchives(
           verifyRelease(tag, options.token, options.verifier)
         )
       : undefined,
+    options.installer === 'rhun'
+      ? withSpan('bootstrap', () => prepareRhun(dir, tag))
+      : undefined,
     ...downloads
   ] as const)
-  const [attestation, ...files] = results
+  const [attestation, bootstrap, ...downloadsDone] = results
   if (attestation.status === 'rejected') throw attestation.reason
+  if (bootstrap.status === 'rejected') throw bootstrap.reason
   const digests = attestation.value
-  return files.map(result => {
+  const files = downloadsDone.map(result => {
     if (result.status === 'rejected') throw result.reason
-    const { file, name, digest } = result.value
+    const { name, digest } = result.value
     if (digests) checkDigest(digests, name, digest)
-    return { file, name }
+    return result.value
   })
+  return { files, rhun: bootstrap.value }
 }
 
 export async function installArchives(
@@ -164,6 +171,8 @@ export async function installArchives(
   verified: boolean
 ) {
   const tag = version.tag_name
+  if (options.installer === 'rhun' && !verified)
+    throw new Error('Rhun requires verified release archives')
   let archives = selectArchives(options, version)
   if (
     process.platform === 'linux' &&
@@ -193,13 +202,31 @@ export async function installArchives(
       )
     }
     core.info(`⬇️  ${archives.map(a => a.name).join(' + ')} · ${tag}`)
-    const files = await downloadArchives(archives, tag, options, verified, work)
+    const { files, rhun } = await downloadArchives(
+      archives,
+      tag,
+      options,
+      verified,
+      work
+    )
     if (verified)
       core.info('🔏 GitHub release attestation and SHA-256 digests verified')
-    for (const { file, name } of files) {
-      await unpack(file, home, name.split('.').pop()!)
-      await rm(file)
+    if (rhun) {
+      await installRhun(
+        rhun,
+        tag,
+        platform(options),
+        options.components,
+        files,
+        home
+      )
+      await rm(rhun, { recursive: true, force: true })
+    } else {
+      for (const { file, name } of files) {
+        await unpack(file, home, name.split('.').pop()!)
+      }
     }
+    for (const { file } of files) await rm(file)
     const result = installed(options, version, home, verified, false)
     if (!existsSync(result.elidePath))
       throw new Error('Elide binary missing from archive')

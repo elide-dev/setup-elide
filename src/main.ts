@@ -9,6 +9,7 @@ import {
   reportError,
   flushTelemetry,
   withSpan,
+  stepTimings,
   recordResult
 } from './telemetry'
 
@@ -90,6 +91,29 @@ function escapeHtml(value: string) {
     .replaceAll('>', '&gt;')
 }
 
+function formatElapsed(ms: number) {
+  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`
+}
+
+function timingRows() {
+  const labels = [
+    ['resolve', 'Release lookup'],
+    ['bootstrap', 'Rhun bootstrap'],
+    ['download', 'Download'],
+    ['download.runtime', 'Runtime download'],
+    ['download.python', 'Python download'],
+    ['attestation', 'Attestation'],
+    ['hash', 'SHA-256'],
+    ['extract', 'Extraction'],
+    ['verify', 'Version check']
+  ]
+  const times = stepTimings()
+  return labels.flatMap(([name, label]) => {
+    const ms = times.get(name)
+    return ms === undefined ? [] : [[label, formatElapsed(ms)]]
+  })
+}
+
 async function reportSuccess(
   options: ElideSetupActionOptions,
   installer: string,
@@ -109,8 +133,7 @@ async function reportSuccess(
   )
   core.setOutput(ActionOutputName.VERIFIED, String(verified))
 
-  const elapsed =
-    elapsedMs < 1000 ? `${elapsedMs}ms` : `${(elapsedMs / 1000).toFixed(1)}s`
+  const elapsed = formatElapsed(elapsedMs)
   const source =
     installer === 'none'
       ? 'Already installed'
@@ -133,7 +156,11 @@ async function reportSuccess(
       ['Platform', `${options.os}-${options.arch}`],
       ['Installer', installer],
       ['Release attestation', verified ? 'Verified' : 'Not checked'],
-      ['Executable', path]
+      ...(installer === 'rhun'
+        ? [['Rhun signature', cached ? 'Verified at install' : 'Verified']]
+        : []),
+      ['Executable', path],
+      ...timingRows()
     ]
       .map(
         ([key, value]) =>
@@ -204,7 +231,8 @@ export async function run(
     } = effectiveOptions
     if (
       (components.length || verify === 'true') &&
-      (effectiveOptions.installer !== 'archive' ||
+      ((effectiveOptions.installer !== 'archive' &&
+        effectiveOptions.installer !== 'rhun') ||
         custom_url ||
         requested === 'local')
     ) {
@@ -276,6 +304,7 @@ export async function run(
       async () =>
         withSpan(`install.${installer}`, async () => {
           switch (installer) {
+            case 'rhun':
             case 'archive':
               return downloadRelease(effectiveOptions)
             case 'shell':
@@ -312,6 +341,8 @@ export async function run(
               release.version.tag_name.replace(/^v(?=\d)/, '')
             )
           ) {
+            if (installer === 'rhun')
+              throw new Error('Rhun installed an unexpected Elide version')
             core.warning(
               `Elide version mismatch: expected '${release.version.tag_name}', but got '${ver}'`,
               { title: 'Version Mismatch' }
