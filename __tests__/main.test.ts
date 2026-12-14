@@ -219,7 +219,9 @@ describe('action', () => {
     summaryMock.addCodeBlock.mockClear()
     summaryMock.addLink.mockClear()
 
-    getInputMock.mockReturnValue('')
+    getInputMock.mockImplementation((name: string) =>
+      name === OptionName.INSTALLER ? 'archive' : ''
+    )
     groupMock.mockImplementation(
       async (_name: string, fn: () => Promise<any>) => fn()
     )
@@ -380,17 +382,37 @@ describe('action', () => {
 
   // --- Installer routing tests ---
 
-  it('should use the release archive by default', async () => {
+  it('routes empty action inputs through verified Rhun and reports native execution', async () => {
     setupMocks()
-    await main.run()
-    expect(setFailedMock).not.toHaveBeenCalled()
-    expect(downloadToolMock).toHaveBeenCalledWith(
-      expect.stringContaining('/artifacts/release/latest/')
-    )
-    expect(setOutputMock).toHaveBeenCalledWith(
-      ActionOutputName.INSTALLER,
-      'archive'
-    )
+    getInputMock.mockReturnValue('')
+    const releases = await import('../src/releases')
+    const download = spyOn(releases, 'downloadRelease').mockResolvedValueOnce({
+      ...release,
+      native: true
+    })
+    const home = process.env.ELIDE_HOME
+    delete process.env.ELIDE_HOME
+    try {
+      obtainVersionMock.mockResolvedValueOnce('1.6.4')
+      await main.run()
+      expect(setFailedMock).not.toHaveBeenCalled()
+      expect(download.mock.calls[0][0]).toMatchObject({
+        installer: 'v2',
+        verify: 'true',
+        version: 'latest'
+      })
+      expect(setOutputMock).toHaveBeenCalledWith(
+        ActionOutputName.INSTALLER,
+        'v2'
+      )
+      expect(setOutputMock).toHaveBeenCalledWith(
+        ActionOutputName.NATIVE,
+        'true'
+      )
+    } finally {
+      download.mockRestore()
+      if (home !== undefined) process.env.ELIDE_HOME = home
+    }
   })
 
   it('rejects unsupported verification and component requests before running any programs', async () => {
@@ -703,7 +725,11 @@ describe('action', () => {
 
   it('should be able to force installation of specific version', async () => {
     setupMocks()
-    await main.run({ force: true, version: '1.0.0-alpha9' })
+    await main.run({
+      installer: 'archive',
+      force: true,
+      version: '1.0.0-alpha9'
+    })
     expect(setFailedMock).not.toHaveBeenCalled()
     expect(setOutputMock).toHaveBeenCalledWith(
       ActionOutputName.PATH,

@@ -23,7 +23,7 @@ if [[ $platform == macos-* ]]; then
   target=arm64-apple-macos13
   tune=-mcpu=apple-m1
   inc+=(-isystem "$includes/any-macos-any")
-  ld=(-nostdlib -L"$ziglib/libc/darwin" -lSystem -Wl,-dead_strip,-adhoc_codesign)
+  ld=(-nostdlib -L"$ziglib/libc/darwin" -lSystem "-Wl,-dead_strip,-adhoc_codesign")
 else
   os=Linux
   target=$cpu-linux-musl
@@ -37,7 +37,7 @@ else
   zig cc -target "$target" -static -O2 empty.c -o empty -v 2>zig.log
   mapfile -t libs < <(awk '/^ld.lld /{for (i=1;i<=NF;i++) if ($i ~ /\/(crt1.o|libc.a|libzigc.a|libcompiler_rt.a)$/) print $i}' zig.log)
   [[ ${#libs[@]} == 4 ]]
-  ld=(-nostdlib -static -Wl,--gc-sections,-z,noexecstack "${libs[@]}")
+  ld=(-nostdlib -static "-Wl,--gc-sections,-z,noexecstack" "${libs[@]}")
 fi
 {
   echo '#!/usr/bin/env bash'

@@ -124,8 +124,10 @@ async function reportSuccess(
   version: string,
   cached: boolean,
   verified: boolean,
-  elapsedMs: number
+  elapsedMs: number,
+  native = false
 ) {
+  core.setOutput(ActionOutputName.NATIVE, String(native))
   core.setOutput(ActionOutputName.PATH, path)
   core.setOutput(ActionOutputName.VERSION, version)
   core.setOutput(ActionOutputName.CACHED, String(cached))
@@ -444,7 +446,6 @@ export async function run(
       core.addPath(release.elideBin)
     }
     // --- Set outputs ---
-    core.setOutput(ActionOutputName.NATIVE, String(!!release.native))
     const cached = release.cached ?? false
     const elapsed = Date.now() - startTime
     await reportSuccess(
@@ -454,7 +455,8 @@ export async function run(
       version,
       cached,
       !!release.verified,
-      elapsed
+      elapsed,
+      !!release.native
     )
 
     recordResult(installer, cached, !!release.verified)

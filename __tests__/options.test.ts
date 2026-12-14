@@ -69,14 +69,19 @@ describe('action options', () => {
       { channel: 'nightly' },
       { compression: 'xz' }
     ] as const) {
+      expect(buildOptions(invalid).installer).toEqual('archive')
       expect(() => buildOptions({ installer: 'v2', ...invalid })).toThrow(
         'Rhun'
       )
     }
   })
-  it('should default installer to archive', () => {
-    expect(buildOptions().installer).toEqual('archive')
-    expect(buildOptions({}).installer).toEqual('archive')
+  it('defaults to verified Rhun for ordinary releases', () => {
+    expect(buildOptions()).toMatchObject({ installer: 'v2', verify: 'true' })
+    expect(
+      buildOptions({ version: '1.6.4', components: ['python'] })
+    ).toMatchObject({ installer: 'v2', verify: 'true' })
+    expect(buildOptions({ installer: 'archive' }).verify).toBe('auto')
+    expect(buildOptions({ installer: 'v1' }).installer).toBe('v1')
   })
   it('should allow overriding installer', () => {
     expect(buildOptions({ installer: 'shell' }).installer).toEqual('shell')

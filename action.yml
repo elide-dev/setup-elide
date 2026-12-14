@@ -45,9 +45,8 @@ inputs:
     required: false
 
   installer:
-    description: 'Installation method: archive (default), v1, v2 (Rhun with automatic v1 fallback), shell, msi, pkg, apt, or rpm'
+    description: 'Defaults to v2 (Rhun with verified v1 fallback) for releases. Also accepts archive, v1, shell, msi, pkg, apt and rpm.'
     required: false
-    default: 'archive'
 
   install_path:
     description: 'Custom install path'
@@ -99,7 +98,7 @@ outputs:
     description: 'Installed Elide version'
 
   native:
-    description: 'Whether the bundled native helper extracted the runtime during this step'
+    description: 'Whether the bundled native driver ran Rhun or extracted the runtime during this step'
   cached:
     description: 'Whether a cached installation was used'
 

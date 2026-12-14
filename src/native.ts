@@ -9,20 +9,26 @@ import hashes from './native-hashes.json' with { type: 'json' }
 
 const run = promisify(execFile)
 
-// Only for verified base runtimes. The caller owns a fresh, private work tree.
-export async function extractNative(file: string, work: string) {
+export async function nativeHelper() {
   const host = `${process.platform === 'darwin' ? 'macos' : process.platform}-${process.arch === 'x64' ? 'amd64' : process.arch}`
-  if (!Object.hasOwn(hashes, host)) return false
+  if (!Object.hasOwn(hashes, host)) return
   const helper = fileURLToPath(
     new URL(`../dist/native/${host}`, import.meta.url)
   )
-  const home = join(work, 'runtime')
   try {
-    if ((await sha256(helper)) !== hashes[host as keyof typeof hashes])
-      return false
+    if ((await sha256(helper)) === hashes[host as keyof typeof hashes])
+      return helper
   } catch {
-    return false
+    return undefined
   }
+  return undefined
+}
+
+// Only for verified base runtimes. The caller owns a fresh, private work tree.
+export async function extractNative(file: string, work: string) {
+  const helper = await nativeHelper()
+  if (!helper) return false
+  const home = join(work, 'runtime')
   await mkdir(home)
   try {
     await run(helper, [resolve(file)], {

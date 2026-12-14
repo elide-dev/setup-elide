@@ -94,7 +94,10 @@ const {
   resolveVersionByTag,
   toSemverCacheKey
 } = await import('../src/releases')
-const { default: buildOptions } = await import('../src/options')
+const { default: optionsFor } = await import('../src/options')
+// Exercise archive selection independently of the action's default installer.
+const buildOptions = (opts: Parameters<typeof optionsFor>[0]) =>
+  optionsFor({ installer: 'archive', ...opts })
 
 describe('resolveLatestVersion', () => {
   beforeEach(() => {
@@ -828,7 +831,7 @@ echo '${signed()}'
   })
 
   describe('verified Rhun bootstrap', () => {
-    const rhun = buildOptions({ ...options, installer: 'v2' })
+    const rhun = optionsFor({ ...options, installer: undefined })
     const zip = 'elide.linux-amd64.zip'
     const overlay = 'elide.python.linux-amd64.zip'
     const plan = {
@@ -897,7 +900,11 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
     })
     it('authenticates the installer, checks ZIPs and reuses only its own cache', async () => {
       const first = await downloadRelease(rhun)
-      expect(first).toMatchObject({ cached: false, verified: true })
+      expect(first).toMatchObject({
+        cached: false,
+        verified: true,
+        native: true
+      })
       expect(downloadToolMock).toHaveBeenCalledTimes(4)
       expect(downloadToolMock).toHaveBeenCalledWith(
         'https://dl.elide.dev/artifacts/release/1.6.4/installer/installer.exe',

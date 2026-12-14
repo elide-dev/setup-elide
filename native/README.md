@@ -1,6 +1,8 @@
-# Native gzip extraction
+# Native Rhun driver and gzip extraction
 
-The Node action downloads and authenticates the release. On a verified gzip install with the default destination it checks the host helper against the SHA-256 embedded in the action, then runs it in an empty staging directory. Only the archive path is passed. The helper has no network dependency and receives no GitHub credentials. The standard extractor handles component overlays and retries from a clean directory if native extraction fails.
+The Node action downloads and authenticates the release and checks the driver against its pinned SHA-256. For Rhun, the scriptc driver runs the pinned builder to verify the signed installer, requests its plan and then runs the installation after Node approves the plan. It passes literal arguments to `/bin/sh` and replaces itself using `execv`, preserving the parent timeout. The driver disables core dumps and sets `no_new_privs` on Linux. Windows, Intel Macs and hosts without a matching driver use the portable implementation in `src/rhun-command.ts`. A test compares both argument lists for every phase.
+
+On a verified gzip install with the default destination it checks the host helper against the SHA-256 embedded in the action, then runs it in an empty staging directory. Only the archive path is passed. The helper has no network dependency and receives no GitHub credentials. The standard extractor handles component overlays and retries from a clean directory if native extraction fails.
 
 ## Rebuild
 

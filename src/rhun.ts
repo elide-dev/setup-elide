@@ -4,6 +4,8 @@ import { execFile } from 'node:child_process'
 import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
+import { nativeHelper } from './native'
+import { rhunCommand } from './rhun-command'
 import { sha256 } from './attestation'
 import type { Component } from './options'
 import { withSpan } from './telemetry'
@@ -14,17 +16,19 @@ const windows = process.platform === 'win32'
 
 // Keep command files, tokens and the runner's telemetry settings out of the
 // child. The action owns PATH, the GitHub summary and all telemetry.
+type Driver = { work: string; helper?: string }
 async function invoke(
-  work: string,
-  file: string,
-  args: string[],
-  phase: string
+  { work, helper }: Driver,
+  mode: 'verify' | 'plan' | 'install',
+  paths: string[] = []
 ) {
-  const exe = join(work, file)
+  const [exe, ...args] = helper
+    ? [helper, mode, work, ...paths]
+    : rhunCommand(mode, work, paths)
   try {
     const { stdout } = await run(
-      windows ? exe : '/bin/sh',
-      windows ? args : [exe, ...args],
+      windows || helper ? exe : '/bin/sh',
+      windows || helper ? args : [exe, ...args],
       {
         cwd: work,
         env: {
@@ -48,6 +52,11 @@ async function invoke(
       code?: number | string
       signal?: string
     }
+    const phase = {
+      verify: 'installer signature verification',
+      plan: 'planning',
+      install: 'installation'
+    }[mode]
     const reason =
       signal || (typeof code === 'number' ? `exit ${code}` : 'could not start')
     throw new Error(
@@ -79,45 +88,32 @@ export async function prepareRhun(dir: string, tag: string) {
   // The portable shell launcher resolves itself with command -v. macOS sh
   // requires the execute bit even when invoked as /bin/sh <file>.
   if (!windows) await chmod(join(work, 'rhun.exe'), 0o700)
-  await invoke(
-    work,
-    'rhun.exe',
-    ['--verify', 'release.gpg', 'installer.exe'],
-    'installer signature verification'
-  )
+  const driver = { work, helper: await nativeHelper() }
+  await invoke(driver, 'verify')
   if (!windows) await chmod(join(work, 'installer.exe'), 0o700)
-  return work
+  return driver
 }
 
 type Archive = { file: string; digest: string }
 export async function installRhun(
-  work: string,
+  driver: Driver,
   tag: string,
   platform: string,
   components: Component[],
   files: Archive[],
   home: string
 ) {
-  const args = [
-    '--noninteractive',
-    '--no-banner',
-    '--no-path',
-    '--no-telemetry',
-    '--install-dir=' + resolve(home),
-    '--archive',
+  const paths = [
+    resolve(home),
     resolve(files[0].file),
-    ...components.map(
-      (component, i) => `--with-${component}=${resolve(files[i + 1].file)}`
-    )
+    ...components.flatMap((component, i) => [
+      component,
+      resolve(files[i + 1].file)
+    ])
   ]
   // Bind the signed plan to the exact GitHub assets. No remote package
   // resolution or second download is needed, including for overlays.
-  const json = await invoke(
-    work,
-    'installer.exe',
-    [...args, '--plan', '--json'],
-    'planning'
-  )
+  const json = await invoke(driver, 'plan', paths)
   let plan
   try {
     plan = JSON.parse(json)
@@ -149,7 +145,5 @@ export async function installRhun(
       'Rhun signed plan does not match the verified Elide release'
     )
   core.info('🧳 Rhun installer signature and release plan verified')
-  await withSpan('extract', () =>
-    invoke(work, 'installer.exe', args, 'installation')
-  )
+  await withSpan('extract', () => invoke(driver, 'install', paths))
 }

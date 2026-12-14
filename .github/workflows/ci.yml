@@ -104,13 +104,12 @@ jobs:
         uses: ./
         with:
           version: '1.6.4'
-          installer: v2
-          verify: 'true'
           export_path: elide-only
           telemetry: false
       - name: Verify signature, executable and isolated PATH
         run: |
           test "${{ steps.install.outputs.installer }}" = v1
+          test "${{ steps.install.outputs.native }}" = true
           test "${{ steps.install.outputs.verified }}" = true
           test "${{ steps.install.outputs.cached }}" = false
           test "$(ls -A "$(dirname "$(command -v elide)")")" = elide
@@ -124,9 +123,9 @@ jobs:
       matrix:
         include:
           # --- Linux AMD64 ---
-          - name: linux-amd64 (v2, Rhun)
+          - name: linux-amd64 (default, Rhun)
             runner: ubuntu-latest
-            installer: v2
+            native: true
             version: '1.6.4'
             components: python
             verifier: api
@@ -164,10 +163,9 @@ jobs:
           #   installer: rpm
 
           # --- Linux ARM64 ---
-          - name: linux-arm64 (v2, Rhun)
+          - name: linux-arm64 (default, Rhun)
             runner: ubuntu-24.04-arm
-            installer: v2
-            version: '1.6.4'
+            native: true
           - name: linux-arm64 (archive)
             runner: ubuntu-24.04-arm
             installer: archive
@@ -179,9 +177,9 @@ jobs:
             installer: shell
 
           # --- macOS ARM64 ---
-          - name: macos-arm64 (v2, Rhun)
+          - name: macos-arm64 (default, Rhun)
             runner: macos-latest
-            installer: v2
+            native: true
             version: '1.6.4'
           - name: macos-arm64 (archive)
             runner: macos-latest
@@ -197,9 +195,9 @@ jobs:
           #   installer: pkg
 
           # --- Windows AMD64 ---
-          - name: windows-amd64 (v2, Rhun)
+          - name: windows-amd64 (default, Rhun)
             runner: windows-latest
-            installer: v2
+            native: false
             version: '1.6.4'
           - name: windows-amd64 (archive)
             runner: windows-latest
@@ -221,7 +219,7 @@ jobs:
             api.github.com:443
             github.com:443
             release-assets.githubusercontent.com:443
-            ${{ matrix.installer == 'v2' && 'dl.elide.dev:443' || '' }}
+            ${{ (matrix.installer || 'v2') == 'v2' && 'dl.elide.dev:443' || '' }}
 
       - name: "Setup: Checkout"
         id: checkout
@@ -243,11 +241,11 @@ jobs:
         shell: bash
         run: |
           elide --version
-          if [[ "${{ matrix.native }}" == true ]]; then
-            test "${{ steps.test-action.outputs.native }}" = true
+          if [[ -n "${{ matrix.native }}" ]]; then
+            test "${{ steps.test-action.outputs.native }}" = "${{ matrix.native }}"
           fi
-          if [[ "${{ matrix.installer }}" == archive || "${{ matrix.installer }}" == v2 || "${{ matrix.installer }}" == v1 ]]; then
-            test "${{ steps.test-action.outputs.installer }}" = "${{ matrix.installer }}"
+          if [[ "${{ matrix.installer }}" == archive || "${{ matrix.installer || 'v2' }}" == v2 || "${{ matrix.installer }}" == v1 ]]; then
+            test "${{ steps.test-action.outputs.installer }}" = "${{ matrix.installer || 'v2' }}"
             test "${{ steps.test-action.outputs.verified }}" = true
           fi
 
@@ -277,5 +275,6 @@ jobs:
           COMPONENTS: ${{ steps.repeat.outputs.components }}
         run: |
           test "${{ steps.repeat.outputs.cached }}" = true
+          test "${{ steps.repeat.outputs.native }}" = false
           test "${{ steps.repeat.outputs.verified }}" = true
           test "$COMPONENTS" = '["python"]'

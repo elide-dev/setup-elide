@@ -88,7 +88,7 @@ export interface ElideSetupActionOptions {
   // Release channel: 'release' (default), 'preview', or 'nightly'.
   channel: ElideChannel
 
-  // Installation method: 'archive' (default), 'v1', 'v2', 'shell', 'msi', 'pkg', 'apt', or 'rpm'.
+  // Installation method: 'archive', 'v1', 'v2' (default), 'shell', 'msi', 'pkg', 'apt', or 'rpm'.
   installer: InstallerMethod
 
   // Whether to setup Elide on the PATH; defaults to `true`.
@@ -150,7 +150,7 @@ export const defaults: ElideSetupActionOptions = {
   verify: 'auto',
   verifier: 'auto',
   channel: 'release',
-  installer: 'archive',
+  installer: 'v2',
   telemetry: true,
   no_cache: false,
   export_path: true,
@@ -292,9 +292,19 @@ export function normalizeArch(arch: string): 'amd64' | 'aarch64' {
  * @return Merged set of applicable options.
  */
 export default function buildOptions(
-  opts?: Partial<ElideSetupActionOptions>
+  opts: Partial<ElideSetupActionOptions> = {}
 ): ElideSetupActionOptions {
-  if (opts?.installer === 'v2') {
+  // Only infer an archive installer when the caller omitted the method and
+  // explicitly requested a mode that Rhun cannot install.
+  const archiveOnly =
+    opts.custom_url ||
+    opts.version === 'local' ||
+    (opts.channel && opts.channel !== 'release') ||
+    opts.verify === 'false' ||
+    (opts.compression && opts.compression !== 'auto')
+  const installer =
+    opts.installer ?? (archiveOnly ? 'archive' : defaults.installer)
+  if (installer === 'v2') {
     if (
       opts.custom_url ||
       opts.version === 'local' ||
@@ -309,11 +319,12 @@ export default function buildOptions(
   return {
     ...defaults,
     ...opts,
-    ...(opts?.installer === 'v2' && { verify: 'true' as const }),
-    components: parseComponents((opts?.components ?? []).join(',')),
+    installer,
+    ...(installer === 'v2' && { verify: 'true' as const }),
+    components: parseComponents((opts.components ?? []).join(',')),
     // force-normalize the OS and arch
-    os: normalizeOs(opts?.os || defaults.os),
-    arch: normalizeArch(opts?.arch || defaults.arch)
+    os: normalizeOs(opts.os || defaults.os),
+    arch: normalizeArch(opts.arch || defaults.arch)
   } satisfies ElideSetupActionOptions
 }
 
@@ -356,15 +367,14 @@ function booleanInput(name: string, defaultValue: boolean): boolean {
  * Build action options by reading GitHub Actions inputs via core.getInput.
  */
 export function buildOptionsFromInputs(): ElideSetupActionOptions {
+  const installer = stringInput(OptionName.INSTALLER)?.trim()
   return buildOptions({
     compression: parseCompression(core.getInput(OptionName.COMPRESSION)),
     components: parseComponents(core.getInput(OptionName.COMPONENTS)),
     verify: parseVerification(core.getInput(OptionName.VERIFY)),
     verifier: parseVerifier(core.getInput(OptionName.VERIFIER)),
     version: stringInput(OptionName.VERSION, 'latest'),
-    installer: normalizeInstaller(
-      stringInput(OptionName.INSTALLER, 'archive') as string
-    ),
+    installer: installer ? normalizeInstaller(installer) : undefined,
     install_path: stringInput(
       OptionName.INSTALL_PATH,
       process.env.ELIDE_HOME || defaults.install_path

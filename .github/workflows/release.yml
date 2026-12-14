@@ -58,7 +58,7 @@ jobs:
             dist/index.js.map \
             package.json \
             .github/LICENSE
-          sha256sum "artifacts/setup-elide-${TAG}.tar.gz" > "artifacts/setup-elide-${TAG}.tar.gz.sha256"
+          (cd artifacts && sha256sum "setup-elide-${TAG}.tar.gz" > "setup-elide-${TAG}.tar.gz.sha256")
           echo "ARTIFACT=artifacts/setup-elide-${TAG}.tar.gz" >> "$GITHUB_ENV"
           echo "ARTIFACT_SHA=artifacts/setup-elide-${TAG}.tar.gz.sha256" >> "$GITHUB_ENV"
 

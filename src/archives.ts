@@ -251,7 +251,8 @@ export async function installArchives(
         files,
         home
       )
-      await rm(rhun, { recursive: true, force: true })
+      native = !!rhun.helper
+      await rm(rhun.work, { recursive: true, force: true })
     } else {
       for (const { file, name } of files) {
         if (

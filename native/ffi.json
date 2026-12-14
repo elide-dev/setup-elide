@@ -1,6 +1,8 @@
 {
   "ffi_format": 1,
   "functions": [
+    {"name":"pushArgument","symbol":"push_argument","params":["string"],"returns":"i32"},
+    {"name":"launchRhun","symbol":"launch_rhun","params":[],"returns":"i32"},
     {"name":"unpackArchive","symbol":"unpack_archive","params":["string"],"returns":"i32"}
   ],
   "libraries": [],

@@ -19,10 +19,10 @@ This installs the latest release build of Elide and adds it to the `PATH`.
 
 ## Python and verified installs
 
-To try the v5 prerelease, pin `elide-dev/setup-elide@v5.0.0-rc.2`. The `v4` tag still tracks the stable release.
+To try the v5 prerelease, pin `elide-dev/setup-elide@v5.0.0-rc.3`. The `v4` tag still tracks the stable release.
 
 ```yaml
-- uses: elide-dev/setup-elide@v5.0.0-rc.2
+- uses: elide-dev/setup-elide@v5.0.0-rc.3
   with:
     version: '1.6.4'
     components: |
@@ -32,24 +32,25 @@ To try the v5 prerelease, pin `elide-dev/setup-elide@v5.0.0-rc.2`. The `v4` tag 
 - run: elide run hello.py
 ```
 
-The archive installer downloads the base runtime and Python overlay concurrently from the same release. It checks both archives before extracting the base, then applies the overlay and checks its platform and version marker. Omit `components` for the smaller base install.
+The action downloads the base runtime and Python overlay concurrently from the same release. It checks both archives before extracting the base, then applies the overlay and checks its platform and version marker. Omit `components` for the smaller base install.
 
 `components` accepts one name per line or a comma-separated string. GitHub passes action inputs as strings, so use a YAML block scalar as shown above. Names are case-insensitive and duplicates are ignored. Currently `python` is the only supported component. Unknown names and missing overlays fail the install.
 
 ### Installer v2 and automatic fallback
 
-Set `installer: v2` to try the [Rhun](https://github.com/elide-dev/rhun) bootstrap. If v2 fails, the action automatically retries once with the v1 archive installer. Set `installer: v1` to bypass Rhun entirely. These inputs are available on `main` ahead of RC2.
+RC3 uses [Rhun](https://github.com/elide-dev/rhun) (`installer: v2`) by default for release installs. On Linux AMD64, Linux ARM64 and macOS ARM64, a bundled [native driver](native/README.md) runs signature verification, planning and installation. Windows and Intel Macs use the portable Node driver. Node handles GitHub inputs, downloads, release verification and outputs on every platform.
+
+If v2 fails, the action automatically retries once with the verified v1 archive installer. Set `installer: v1` to bypass Rhun, or pin `elide-dev/setup-elide@v5.0.0-rc.2` to keep the previous defaults.
 
 ```yaml
-- uses: elide-dev/setup-elide@main
+- uses: elide-dev/setup-elide@v5.0.0-rc.3
   with:
-    installer: v2
     version: '1.6.4'
     components: python
     export_path: elide-only
 ```
 
-Omit `components` for just the runtime. Rhun needs a signed Elide installer built with the matching Rhun version and an immutable GitHub release with ZIP assets for your platform. Use `channel: release` and `compression: auto`. Custom URLs, local installations and `verify: 'false'` are unsupported.
+Omit `components` for just the runtime. Rhun needs a signed Elide installer built with the matching Rhun version and an immutable GitHub release with ZIP assets for your platform. Use `channel: release` and `compression: auto`. When you omit `installer`, the action selects `archive` for custom URLs, local installations, preview or nightly channels, explicit gzip or xz compression, and `verify: 'false'`. Explicit `installer: v2` rejects these combinations.
 
 On a cold install the action downloads the Rhun builder, signed installer, runtime ZIP and optional Python ZIP in parallel. It checks the builder against a pinned SHA-256, then uses that builder and the Elide release public key to verify the installer **before executing it**. The action checks the ZIPs against the GitHub release attestation and matches Rhun's signed plan to the version, platform, components and digests. A failed check rejects that attempt.
 
@@ -59,7 +60,7 @@ Rhun unpacks the verified local files without prompting, modifying shell profile
 
 ### Release verification
 
-- `auto` (default) checks immutable GitHub release archives. A failed check rejects the archive. Legacy archives without immutable release metadata emit a warning. Existing binaries, custom URLs, package installers, and shell scripts do not get this check.
+- `auto` (default) requires verification for Rhun and its v1 retry. For direct archive installs it checks immutable GitHub release archives. A failed check rejects the archive. Legacy archives without immutable release metadata emit a warning. Existing binaries, custom URLs, package installers, and shell scripts do not get this check.
 - `'true'` requires an immutable release from `elide-dev/elide`. It supports `archive`, `v1` and `v2` and rejects custom URLs and `version: local`. It bypasses existing binaries on `PATH`.
 - `'false'` opts out of attestation verification.
 
@@ -71,7 +72,7 @@ Both paths check the signed release statement's repository, tag, and SHA-256 dig
 
 ### Restricting network access with `harden-runner`
 
-For a verified GitHub release, use `verifier: api` to keep the download and verification requests to three hosts. This also works with the Python overlay. Set `verify: 'true'` to require verification and `telemetry: 'false'` to disable analytics and traces.
+For a verified GitHub release, use `verifier: api` to keep the download and verification requests to four hosts with the default installer. Direct archive installs can omit `dl.elide.dev:443`. This also works with the Python overlay. Set `verify: 'true'` to require verification and `telemetry: 'false'` to disable analytics and traces.
 
 Put [Harden-Runner](https://github.com/step-security/harden-runner) first in the job. Start with `egress-policy: audit`, review what the **whole job** uses, then merge these entries into your allowlist before switching to `block`. Account separately for [runner communication](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#communication-requirements-for-github-hosted-runners), other actions, and commands you run after setup.
 
@@ -84,8 +85,9 @@ steps:
         api.github.com:443
         github.com:443
         release-assets.githubusercontent.com:443
+        dl.elide.dev:443
 
-  - uses: elide-dev/setup-elide@435db06d24f15fc78047744438c3754a3e28180c
+  - uses: elide-dev/setup-elide@v5.0.0-rc.3
     with:
       version: '1.6.4'
       verify: 'true'
@@ -96,7 +98,8 @@ steps:
 | Endpoint | Purpose |
 | --- | --- |
 | `api.github.com:443` | Resolve release metadata, look up the tag and fetch the signed release attestation. The built-in verifier checks the bundle locally. |
-| `github.com:443` | Request each release archive by tag and asset name. |
+| `github.com:443` | Request the pinned Rhun builder and each release archive by tag and asset name. |
+| `dl.elide.dev:443` | Download the signed Elide installer for Rhun. |
 | `release-assets.githubusercontent.com:443` | Download the archive bytes after GitHub redirects the request. |
 
 Use YAML’s folded scalar (`>-`) so Harden-Runner receives a space-separated list. A verified tool-cache hit for an exact version skips these requests. Test the policy on a cold install, or use `no_cache: true` to exercise the download path.
@@ -107,7 +110,6 @@ Other configurations can require additional endpoints. Allow only the ones you u
 | --- | --- |
 | `verifier: auto` with a compatible GitHub CLI | `tuf-repo.github.com:443` for GitHub's Sigstore trust material and a GitHub-provided storage host for the attestation bundle. We observed `tmaproduction.blob.core.windows.net:443`. The host can vary, so audit your runner or use `verifier: api`. |
 | [Telemetry](#telemetry) on GitHub-hosted runners | `w.elide.events:443` for install events and traces by default, or only your configured OTLP collector's host and port. Self-hosted runners skip both. |
-| `installer: v2` | Add `dl.elide.dev:443` for the signed Elide installer. The pinned Rhun builder and ZIPs use the GitHub release hosts above. |
 | Legacy CDN archives, MSI, PKG or RPM | `elide.zip:443` for packages and any redirect targets. Package managers may also contact configured repositories. |
 | APT | `keys.elide.dev:443` for the signing key, `dl.elide.dev:443` for the package repository and the runner's configured APT mirrors for index updates and dependencies. |
 | Shell installer | `dl.elide.dev:443` for the script. Depending on platform and release, the script can use GitHub release hosts, `dist.elide.zip:443` or `elide.zip:443` for downloads. Audit the script's requests before enforcing a policy. |
@@ -180,7 +182,7 @@ Other configurations can require additional endpoints. Allow only the ones you u
 | `compression` | `string` | `auto` | Preferred Unix archive format, `auto`, `gzip`, or `xz` |
 | `verify` | `string` | `auto` | GitHub release attestation policy, `auto`, `true`, or `false` |
 | `verifier` | `string` | `auto` | Prefer GitHub CLI (`auto`) or use the built-in Sigstore verifier (`api`) |
-| `installer` | `string` | `archive` | Installation method (see [Installers](#installers) below) |
+| `installer` | `string` | `v2` | Installation method (see [Installers](#installers) below) |
 | `os` | `string` | _(auto)_ | Target OS override |
 | `arch` | `string` | _(auto)_ | Target architecture override |
 | `install_path` | `string` | _(automatic)_ | Custom directory for extraction. Use an empty directory for GitHub release archives. |
@@ -201,18 +203,18 @@ Other configurations can require additional endpoints. Allow only the ones you u
 | `components` | JSON array of requested components installed by the action, for example `["python"]` |
 | `version` | Installed version string |
 | `cached` | `true` if the installation was served from the tool cache |
-| `native` | `true` when this step extracted the base runtime with a bundled native helper |
+| `native` | `true` when this step ran Rhun or extracted the base runtime with the bundled native driver. Cache hits report `false` |
 | `installer` | The effective installer method that was used |
 
 ## Installers
 
-The `installer` input controls how Elide is installed. The default (`archive`) uses GitHub release assets for current builds and supports the Elide CDN for older builds.
+The `installer` input controls how Elide is installed. The v5 default (`v2`) requires an immutable release. Use `archive` with `verify: auto` for legacy CDN releases.
 
 | Installer | Platforms | Description |
 |---|---|---|
-| `archive` | All | Download and extract a `.tgz`/`.txz`/`.zip` archive (default) |
+| `archive` | All | Download and extract a `.tgz`/`.txz`/`.zip` archive |
 | `v1` | All | Select the archive installer directly, bypassing Rhun |
-| `v2` | All | [Rhun with automatic v1 fallback](#installer-v2-and-automatic-fallback). The earlier `rhun` input remains an alias. |
+| `v2` | All | Default for releases. [Rhun with automatic v1 fallback](#installer-v2-and-automatic-fallback). The earlier `rhun` input remains an alias. |
 | `shell` | All | Run the official install script (`install.sh` or `install.ps1`) |
 | `apt` | Linux (Debian/Ubuntu) | Install via the Elide apt repository |
 | `rpm` | Linux (RHEL/Fedora) | Install via `.rpm` package |
@@ -234,10 +236,10 @@ If you choose an installer that doesn't match your platform (e.g., `msi` on Linu
 
 ## Faster cold installs
 
-For GitHub release archives, `compression: auto` prefers gzip on Linux and macOS. On Linux AMD64, Linux ARM64 and Apple silicon, the action uses a [bundled native helper](native/README.md) to extract verified gzip runtimes into a private staging directory. The helper needs no extra downloads. If it cannot run, the action discards partial output and retries with system tar using the same verified archive. Custom paths, unverified downloads and component overlays use the standard extractor. Windows uses ZIP. On slower connections, try `compression: xz` to download fewer bytes. Elide 1.6.4 for Linux AMD64 is 472 MB as xz and 670 MB as gzip.
+Rhun uses ZIP. With `installer: v1` or `archive`, `compression: auto` prefers gzip on Linux and macOS. On Linux AMD64, Linux ARM64 and Apple silicon, the action uses a [bundled native helper](native/README.md) to extract verified gzip runtimes into a private staging directory. The helper needs no extra downloads. If it cannot run, the action discards partial output and retries with system tar using the same verified archive. Custom paths, unverified downloads and component overlays use the standard extractor. Windows uses ZIP. On slower connections, try `compression: xz` to download fewer bytes. Elide 1.6.4 for Linux AMD64 is 472 MB as xz and 670 MB as gzip.
 
 ```yaml
-- uses: elide-dev/setup-elide@v5.0.0-rc.2
+- uses: elide-dev/setup-elide@v5.0.0-rc.3
   with:
     version: '1.6.4'
     compression: xz
@@ -256,7 +258,7 @@ Cache hits trust the local runner. Only share the cache with trusted jobs. Set `
 On GitHub-hosted runners, `telemetry: 'true'` is the default. Self-hosted runners, unrecognized runners and local runs send nothing, including to custom collectors. Set `telemetry: 'false'` to disable both analytics and traces for this action.
 
 ```yaml
-- uses: elide-dev/setup-elide@v5.0.0-rc.2
+- uses: elide-dev/setup-elide@v5.0.0-rc.3
   with:
     telemetry: 'false'
 ```
@@ -272,7 +274,7 @@ The action sends one `setup-elide.install` event and a matching OpenTelemetry tr
 Configure an OTLP/HTTP endpoint to receive traces exclusively. The action skips the PostHog event and sends no data to Elide in this mode.
 
 ```yaml
-- uses: elide-dev/setup-elide@v5.0.0-rc.2
+- uses: elide-dev/setup-elide@v5.0.0-rc.3
   env:
     OTEL_EXPORTER_OTLP_ENDPOINT: https://collector.example.org
     OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}

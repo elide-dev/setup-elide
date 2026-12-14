@@ -13,7 +13,8 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { downloadAndHash } from '../src/download'
-import { extractNative } from '../src/native'
+import { rhunCommand } from '../src/rhun-command'
+import { extractNative, nativeHelper } from '../src/native'
 import hashes from '../src/native-hashes.json'
 
 async function isolated(test: (work: string) => Promise<void>) {
@@ -66,6 +67,45 @@ describe('bundled extractors', () => {
   const supported =
     (process.platform === 'linux' && ['arm64', 'x64'].includes(process.arch)) ||
     (process.platform === 'darwin' && process.arch === 'arm64')
+  it.skipIf(!supported)(
+    'passes identical literal arguments for native and portable Rhun',
+    async () => {
+      await isolated(async root => {
+        const work = join(root, 'bootstrap with spaces')
+        await mkdir(work)
+        const driver = (await nativeHelper())!
+        for (const exe of ['rhun.exe', 'installer.exe']) {
+          await writeFile(
+            join(work, exe),
+            `#!/bin/sh
+printf '%s\\n' "$0" "$@"
+`,
+            { mode: 0o700 }
+          )
+        }
+        const base = [join(root, 'runtime $(false)'), join(root, 'elide.zip')]
+        for (const mode of ['verify', 'plan', 'install']) {
+          for (const paths of mode === 'verify'
+            ? [[]]
+            : [base, [...base, 'python', join(root, 'python.zip')]]) {
+            const actual = execFileSync(driver, [mode, work, ...paths], {
+              encoding: 'utf8'
+            })
+            expect(actual.trim().split('\n')).toEqual(
+              rhunCommand(mode, work, paths)
+            )
+          }
+        }
+        for (const paths of [
+          ['other', work],
+          ['install', work, 'rel', '/archive'],
+          ['plan', work, ...base, 'python']
+        ]) {
+          expect(() => execFileSync(driver, paths)).toThrow()
+        }
+      })
+    }
+  )
   it.skipIf(!supported)(
     'unpacks a release and discards partial results after a bad CRC or unsafe link',
     async () => {
