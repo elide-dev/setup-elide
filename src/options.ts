@@ -20,6 +20,7 @@ export enum OptionName {
   TOKEN = 'token',
   INSTALL_PATH = 'install_path',
   FORCE = 'force',
+  CACHE = 'cache',
   NO_CACHE = 'no_cache',
   INSTALLER = 'installer',
   TELEMETRY = 'telemetry'
@@ -103,6 +104,9 @@ export interface ElideSetupActionOptions {
   // Directory path where Elide should be installed; if none is provided, conventional location is used for GHA.
   install_path: string
 
+  // Opt in to cross-job reuse of verified release archives.
+  cache: boolean
+
   // Whether to disable tool and action caching.
   no_cache: boolean
 
@@ -152,6 +156,7 @@ export const defaults: ElideSetupActionOptions = {
   channel: 'release',
   installer: 'v2',
   telemetry: true,
+  cache: false,
   no_cache: false,
   export_path: true,
   force: false,
@@ -386,6 +391,7 @@ export function buildOptionsFromInputs(): ElideSetupActionOptions {
       core.getInput(OptionName.EXPORT_PATH) === 'elide-only'
         ? 'elide-only'
         : booleanInput(OptionName.EXPORT_PATH, true),
+    cache: booleanInput(OptionName.CACHE, false),
     no_cache: booleanInput(OptionName.NO_CACHE, false),
     telemetry: booleanInput(OptionName.TELEMETRY, true),
     token: stringInput(OptionName.TOKEN, process.env.GITHUB_TOKEN),

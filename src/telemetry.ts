@@ -16,6 +16,8 @@ import type { ElideSetupActionOptions, InstallerMethod } from './options'
 type Stage =
   | 'install'
   | 'download'
+  | 'cache_restore'
+  | 'cache_save'
   | 'bootstrap'
   | 'rhun'
   | 'attestation'
@@ -271,7 +273,7 @@ export function recordRhunEvents(
       (compression === 'gzip' && e.format !== 'tgz') ||
       (compression === 'xz' && e.format !== 'txz') ||
       e.digest_algorithm !== 'sha256' ||
-      !['github', 'cdn'].includes(e.source) ||
+      !['github', 'cdn', 'cache'].includes(e.source) ||
       !Number.isInteger(e.jobs) ||
       e.jobs < 1 ||
       e.jobs > 16
@@ -344,8 +346,9 @@ export function recordRhunEvents(
       )
       .end(end)
   }
-  return selected.map(
+  const formats = selected.map(
     e =>
-      `${e.component === 'base' ? 'Runtime' : 'Python'} · ${e.format} · ${e.source === 'github' ? 'GitHub' : 'CDN'}`
+      `${e.component === 'base' ? 'Runtime' : 'Python'} · ${e.format} · ${e.source === 'github' ? 'GitHub' : e.source === 'cache' ? 'Actions cache' : 'CDN'}`
   )
+  return { formats, archiveHit: selected.every(e => e.source === 'cache') }
 }

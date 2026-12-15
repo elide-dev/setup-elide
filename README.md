@@ -116,6 +116,7 @@ Other configurations can require additional endpoints. Allow only the ones you u
 | [Telemetry](#telemetry) on GitHub-hosted runners | `w.elide.events:443` for install events and traces by default, or only your configured OTLP collector's host and port. Self-hosted runners skip both. |
 | Legacy CDN archives, MSI, PKG or RPM | `elide.zip:443` for packages and any redirect targets. Package managers may also contact configured repositories. |
 | APT | `keys.elide.dev:443` for the signing key, `dl.elide.dev:443` for the package repository and the runner's configured APT mirrors for index updates and dependencies. |
+| Optional archive cache | With `cache: true`, the runner’s `ACTIONS_RESULTS_URL` (normally `results-receiver.actions.githubusercontent.com:443`) for cache lookup and reservation, and `*.blob.core.windows.net:443` for compressed bytes. |
 | Shell installer | `dl.elide.dev:443` for the script. Depending on platform and release, the script can use GitHub release hosts, `dist.elide.zip:443` or `elide.zip:443` for downloads. Audit the script's requests before enforcing a policy. |
 | `custom_url` | Your download host and port plus any redirect destinations. |
 
@@ -192,7 +193,8 @@ Other configurations can require additional endpoints. Allow only the ones you u
 | `install_path` | `string` | _(automatic)_ | Custom directory for extraction. Use an empty directory for GitHub release archives. |
 | `force` | `boolean` | `false` | Force installation even if Elide is already installed |
 | `export_path` | `true`, `false`, `elide-only` | `true` | Use `elide-only` on Unix to expose just `elide` without shadowing host tools like `cc`. Windows keeps the full bin directory when enabled. |
-| `no_cache` | `boolean` | `false` | Disable the GitHub Actions tool cache |
+| `cache` | `boolean` | `false` | Reuse verified release archives across GitHub-hosted jobs with v2 |
+| `no_cache` | `boolean` | `false` | Disable both the tool cache and the cross-job archive cache |
 | `telemetry` | `boolean` | `true` | Enable [installation telemetry](#telemetry) on GitHub-hosted runners |
 | `token` | `string` | `${{ github.token }}` | GitHub token for API requests |
 | `custom_url` | `string` | | Custom download URL (overrides all other download logic) |
@@ -206,9 +208,26 @@ Other configurations can require additional endpoints. Allow only the ones you u
 | `verified` | `true` for a verified download or a hit in its separate runner cache |
 | `components` | JSON array of requested components installed by the action, for example `["python"]` |
 | `version` | Installed version string |
+| `archive-cache-hit` | `true` when Rhun read every selected archive from the cross-job cache |
 | `cached` | `true` if the installation was served from the tool cache |
 | `native` | `true` when this step ran Rhun or extracted the base runtime with the bundled native driver. Cache hits report `false` |
 | `installer` | The effective installer method that was used |
+
+## Reuse archives across jobs
+
+Set `cache: true` to share compressed release archives between GitHub-hosted
+jobs using v2. The first job pays for an upload. Subsequent jobs still fetch
+the pinned builder and signed installer, verify release provenance, hash the
+restored bytes and unpack into private staging. Use the job summary to compare
+restore and save times with a direct download before enabling this by default.
+A fast CDN can beat a cache restore.
+
+The key includes the release tag, platform, components, compression choice,
+builder pin and verification policy. Only compressed archive data and digest
+names enter the cache. Installed executables, credentials and installer files
+stay out of it. A cache failure falls back to a direct verified install.
+`force: true` or `no_cache: true` bypasses both caches. The `cached` output
+continues to describe the local tool cache.
 
 ## Installers
 

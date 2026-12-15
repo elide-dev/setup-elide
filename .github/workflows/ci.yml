@@ -122,6 +122,58 @@ jobs:
           test "$(ls -A "$(dirname "$(command -v elide)")")" = elide
           elide --version | grep -F '1.6.4'
 
+  cache-seed:
+    name: "Test: Archive cache seed"
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup
+        uses: ./
+        with:
+          version: '1.6.4'
+          cache: true
+          telemetry: false
+      - name: Verify installation
+        run: |
+          test "${{ steps.setup.outputs.installer }}" = v2
+          test "${{ steps.setup.outputs.verified }}" = true
+          elide --version | grep -F '1.6.4'
+
+  cache-restore:
+    name: "Test: Archive cache restore"
+    needs: cache-seed
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup
+        uses: ./
+        with:
+          version: '1.6.4'
+          cache: true
+          telemetry: false
+      - name: Verify installation
+        run: |
+          test "${{ steps.setup.outputs.installer }}" = v2
+          test "${{ steps.setup.outputs.verified }}" = true
+          test "${{ steps.setup.outputs.archive-cache-hit }}" = true
+          elide --version | grep -F '1.6.4'
+
   test-action:
     name: "Test: ${{ matrix.name }}"
     runs-on: ${{ matrix.runner }}
