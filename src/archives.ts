@@ -9,18 +9,18 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { checkDigest, sha256, verifyRelease } from './attestation'
 import { installRhun, prepareRhun } from './rhun'
-import { downloadAndHash } from './download'
+import { downloadAsset } from './download'
 import { extractNative } from './native'
 import { extractTar } from './extract'
 import { defaults, type ElideSetupActionOptions } from './options'
 import type {
+  ReleaseAsset,
   ElideVersionInfo,
   ElideRelease,
   ReleaseSelection
 } from './releases'
 
 type Options = ElideSetupActionOptions
-type Archive = { name: string; url: string }
 
 export function platform(options: Options) {
   const os = options.os === 'darwin' ? 'macos' : options.os
@@ -31,14 +31,16 @@ export function platform(options: Options) {
 export function selectArchives(
   options: Options,
   version: ElideVersionInfo
-): Archive[] {
+): ReleaseAsset[] {
   // Prefer gzip on hosted runners. It decompresses faster than xz.
   const extensions =
-    options.os === 'windows' || options.installer === 'v2'
-      ? ['zip']
-      : options.compression === 'xz'
-        ? ['txz', 'tgz']
-        : ['tgz', 'txz']
+    options.installer === 'v2'
+      ? ['tzst', 'tar.zst', 'tar.zstd', 'tzstd', 'zst', 'zstd', 'zip']
+      : options.os === 'windows'
+        ? ['zip']
+        : options.compression === 'xz'
+          ? ['txz', 'tgz']
+          : ['tgz', 'txz']
   return ['', ...options.components].map(component => {
     const prefix = component ? `elide.${component}` : 'elide'
     for (const ext of extensions) {
@@ -127,13 +129,14 @@ export function cachedRelease(
 }
 
 async function downloadArchives(
-  archives: Archive[],
+  archives: ReleaseAsset[],
   tag: string,
   options: Options,
   verified: boolean,
   dir: string,
   selection: ReleaseSelection
 ) {
+  const rhun = options.installer === 'v2'
   const downloads = archives.map(async archive => {
     const step = archive.name.startsWith('elide.python.')
       ? 'download.python'
@@ -147,11 +150,16 @@ async function downloadArchives(
     ) {
       try {
         const digest = await withSpan(step, () =>
-          downloadAndHash(archive.url, dest)
+          downloadAsset(
+            archive.url,
+            dest,
+            archive.size,
+            rhun ? 'rhun' : 'action'
+          )
         )
         return { file: dest, name: archive.name, digest }
       } catch {
-        // Retry interrupted transfers with the toolkit and hash the new file.
+        // Retry interrupted transfers with the toolkit under the same verification policy.
         await rm(dest, { force: true })
       }
     }
@@ -161,7 +169,10 @@ async function downloadArchives(
     return {
       file,
       name: archive.name,
-      digest: verified ? await withSpan('hash', () => sha256(file)) : ''
+      digest:
+        verified && !rhun
+          ? await withSpan('hash', () => sha256(file))
+          : undefined
     }
   })
   // Wait for all writes before cleaning up, even if a transfer or verification fails.
@@ -173,9 +184,7 @@ async function downloadArchives(
             verifyRelease(tag, options.token, options.verifier)
           )
       : undefined,
-    options.installer === 'v2'
-      ? withSpan('bootstrap', () => prepareRhun(dir, tag))
-      : undefined,
+    rhun ? withSpan('bootstrap', () => prepareRhun(dir, tag)) : undefined,
     ...downloads
   ] as const)
   const [attestation, bootstrap, ...downloadsDone] = results
@@ -187,8 +196,13 @@ async function downloadArchives(
   const files = downloadsDone.map(result => {
     if (result.status === 'rejected') throw result.reason
     const { name, digest } = result.value
-    if (digests) checkDigest(digests, name, digest)
-    return result.value
+    // Rhun verifies the staged bytes against its signed plan before unpacking
+    // each asset. Bind that plan to GitHub's exact named subjects first.
+    const expected = digests?.get(name)
+    if (verified && !expected)
+      throw new Error(`Missing signed release digest for ${name}`)
+    if (digests && !rhun) checkDigest(digests, name, digest ?? '')
+    return { ...result.value, digest: expected ?? '' }
   })
   return { files, rhun: bootstrap.value }
 }
@@ -240,7 +254,11 @@ export async function installArchives(
       selection
     )
     if (verified)
-      core.info('🔏 GitHub release attestation and SHA-256 digests verified')
+      core.info(
+        rhun
+          ? '🔏 GitHub release attestation verified'
+          : '🔏 GitHub release attestation and SHA-256 digests verified'
+      )
     let native = false
     if (rhun) {
       await installRhun(

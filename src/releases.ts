@@ -68,6 +68,7 @@ export type ReleaseAsset = {
 
   // Direct download URL for the asset (GitHub's `browser_download_url`).
   url: string
+  size?: number
 }
 
 /**
@@ -274,7 +275,7 @@ type GitHubRelease = {
   tag_name: string
   name?: string | null
   immutable?: boolean
-  assets?: { name: string; browser_download_url: string }[]
+  assets?: { name: string; browser_download_url: string; size?: number }[]
 }
 
 function releaseInfo(
@@ -288,7 +289,8 @@ function releaseInfo(
     immutable: data.immutable,
     assets: data.assets?.map(asset => ({
       name: asset.name,
-      url: asset.browser_download_url
+      url: asset.browser_download_url,
+      size: asset.size
     }))
   }
 }

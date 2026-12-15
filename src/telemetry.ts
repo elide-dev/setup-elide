@@ -83,7 +83,7 @@ function start(
     installer: options.installer,
     channel: options.channel,
     verify: options.verify,
-    compression: options.installer === 'v2' ? 'zip' : options.compression,
+    compression: options.compression,
     python: options.components.includes('python'),
     status: 'success',
     cached: false,
@@ -123,6 +123,10 @@ export function initTelemetry(
   } catch {
     /* Never fall back to another recipient. */
   }
+}
+
+export function recordRhunFormat(format: 'zip' | 'tzst') {
+  if (current) current.properties.compression = format
 }
 
 export function recordResult(

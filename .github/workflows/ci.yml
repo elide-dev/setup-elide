@@ -130,6 +130,10 @@ jobs:
       matrix:
         include:
           # --- Linux AMD64 ---
+          - name: linux-amd64 (default, runtime only)
+            runner: ubuntu-latest
+            native: true
+            version: '1.6.4'
           - name: linux-amd64 (default, Rhun)
             runner: ubuntu-latest
             native: true

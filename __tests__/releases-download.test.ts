@@ -912,6 +912,28 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
         return file
       })
     })
+    it('prefers Zstd independently for the runtime and Python, preserving ZIP fallback', () => {
+      const choose = (names: string[]) =>
+        selectArchives(rhun, {
+          tag_name: tag,
+          userProvided: true,
+          assets: names.map(name => ({ name, url: name }))
+        }).map(a => a.name)
+      for (const ext of ['tzst', 'tar.zst', 'tar.zstd', 'zst']) {
+        const base = zip.replace(/zip$/, ext)
+        const python = overlay.replace(/zip$/, ext)
+        expect(choose([zip, overlay, base])).toEqual([base, overlay])
+        expect(choose([zip, overlay, python])).toEqual([zip, python])
+        expect(choose([zip, overlay, base, python])).toEqual([base, python])
+      }
+    })
+    it('rejects a missing GitHub subject before asking Rhun to install', async () => {
+      await writeFile(join(root, 'gh'), `#!/bin/sh\necho '${signed()}'\n`)
+      await expect(downloadRelease(rhun)).rejects.toThrow(
+        'Missing signed release digest'
+      )
+      expect(cachedRelease(rhun, tag, true)).toBeUndefined()
+    })
     it('authenticates the installer, checks ZIPs and reuses only its own cache', async () => {
       const first = await downloadRelease(rhun)
       expect(first).toMatchObject({

@@ -12,7 +12,7 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { downloadAndHash } from '../src/download'
+import { downloadAsset } from '../src/download'
 import { rhunCommand } from '../src/rhun-command'
 import { extractNative, nativeHelper } from '../src/native'
 import hashes from '../src/native-hashes.json'
@@ -27,6 +27,81 @@ async function isolated(test: (work: string) => Promise<void>) {
 }
 
 describe('release transfers', () => {
+  it('streams parallel ranges in order and delegates v2 hashing to Rhun', async () => {
+    await isolated(async work => {
+      const block = 16 * 1024 * 1024
+      const size = 4 * block + 7
+      const seen: number[] = []
+      const server = Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        async fetch(req) {
+          const [, a, b] = /^bytes=(\d+)-(\d+)$/.exec(
+            req.headers.get('range')!
+          )!
+          const start = Number(a)
+          const end = Number(b)
+          seen.push(start)
+          if (start === block) await Bun.sleep(30)
+          return new Response(Buffer.alloc(end - start + 1, start / block), {
+            status: 206,
+            headers: { 'content-range': `bytes ${start}-${end}/${size}` }
+          })
+        }
+      })
+      try {
+        const file = join(work, 'asset')
+        expect(
+          await downloadAsset(server.url.href, file, size, 'rhun')
+        ).toBeUndefined()
+        expect(seen.sort((a, b) => a - b)).toEqual([
+          0,
+          block,
+          2 * block,
+          3 * block,
+          4 * block
+        ])
+        const expected = createHash('sha256')
+        for (let i = 0; i < 5; i++)
+          expected.update(Buffer.alloc(i === 4 ? 7 : block, i))
+        expect(
+          createHash('sha256')
+            .update(await readFile(file))
+            .digest('hex')
+        ).toBe(expected.digest('hex'))
+      } finally {
+        server.stop(true)
+      }
+    })
+  }, 15000)
+
+  it('rejects invalid range boundaries and truncated responses', async () => {
+    await isolated(async work => {
+      const size = 64 * 1024 * 1024
+      const server = Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        fetch(req) {
+          return new Response('short', {
+            status: 206,
+            headers: {
+              'content-range': req.url.endsWith('wrong')
+                ? 'bytes 0-4/5'
+                : `bytes 0-16777215/${size}`
+            }
+          })
+        }
+      })
+      try {
+        for (const path of ['wrong', 'short'])
+          await expect(
+            downloadAsset(server.url + path, join(work, path), size, 'action')
+          ).rejects.toThrow('range')
+      } finally {
+        server.stop(true)
+      }
+    })
+  })
   it('hashes the exact response and rejects HTTP errors', async () => {
     await isolated(async work => {
       const bytes = Buffer.from([0, 255, 17, 8, 0])
@@ -40,12 +115,17 @@ describe('release transfers', () => {
       })
       try {
         const file = join(work, 'asset')
-        expect(await downloadAndHash(server.url + 'asset', file)).toBe(
-          createHash('sha256').update(bytes).digest('hex')
-        )
+        expect(
+          await downloadAsset(server.url + 'asset', file, undefined, 'action')
+        ).toBe(createHash('sha256').update(bytes).digest('hex'))
         expect(await readFile(file)).toEqual(bytes)
         await expect(
-          downloadAndHash(server.url + 'missing', join(work, 'bad'))
+          downloadAsset(
+            server.url + 'missing',
+            join(work, 'bad'),
+            undefined,
+            'action'
+          )
         ).rejects.toThrow('404')
         expect(existsSync(join(work, 'bad'))).toBe(false)
       } finally {

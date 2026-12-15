@@ -9,6 +9,7 @@ import {
   stepTimings,
   recordResult,
   recordRhunEvents,
+  recordRhunFormat,
   recordFallback,
   reportError,
   flushTelemetry
@@ -171,6 +172,7 @@ describe('PostHog and OpenTelemetry', () => {
   it('reports the ZIP installer and bootstrap stage without child telemetry', async () => {
     initTelemetry(true, { ...opts, installer: 'v2' })
     await withSpan('install.v2', () => withSpan('bootstrap', async () => true))
+    recordRhunFormat('zip')
     recordResult('v2', false, true)
     await flushTelemetry()
     expect(posthogEvent().properties).toMatchObject({

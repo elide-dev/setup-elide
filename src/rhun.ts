@@ -8,7 +8,7 @@ import { nativeHelper } from './native'
 import { rhunCommand } from './rhun-command'
 import { sha256 } from './attestation'
 import type { Component } from './options'
-import { recordRhunEvents, withSpan } from './telemetry'
+import { recordRhunEvents, recordRhunFormat, withSpan } from './telemetry'
 import trust from './rhun-trust.json' with { type: 'json' }
 
 const run = promisify(execFile)
@@ -103,6 +103,12 @@ export async function prepareRhun(dir: string, tag: string) {
 }
 
 type Archive = { file: string; digest: string }
+
+function format(file: string) {
+  if (file.endsWith('.zip')) return 'zip'
+  if (/\.(?:t?zst|t?zstd)$/.test(file)) return 'tzst'
+  throw new Error('Unsupported Rhun archive format')
+}
 export async function installRhun(
   driver: Driver,
   tag: string,
@@ -136,7 +142,7 @@ export async function installRhun(
     plan.add_path !== false ||
     plan.register !== false ||
     plan.telemetry != null ||
-    plan.format !== 'zip' ||
+    plan.format !== format(files[0].file) ||
     plan.sha256 !== files[0].digest ||
     !Array.isArray(plan.components) ||
     plan.components.length !== components.length ||
@@ -144,7 +150,7 @@ export async function installRhun(
       const item = plan.components[i]
       return (
         item?.name !== name ||
-        item.format !== 'zip' ||
+        item.format !== format(files[i + 1].file) ||
         item.sha256 !== files[i + 1].digest
       )
     })
@@ -152,6 +158,7 @@ export async function installRhun(
     throw new Error(
       'Rhun signed plan does not match the verified Elide release'
     )
+  recordRhunFormat(format(files[0].file))
   core.info(
     `🧳 Rhun ${driver.events ? '0.8' : '0.7'} installer signature and release plan verified`
   )
