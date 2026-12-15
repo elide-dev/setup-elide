@@ -52,20 +52,17 @@ describe('cross-job archive cache', () => {
           return new Response(null, { status: 201 })
         }
         const bytes = saved.get(method)!
-        return new Response(
-          new ReadableStream({
-            start(controller) {
-              for (const part of [
-                bytes.subarray(0, 5),
-                bytes.subarray(5, 65),
-                bytes.subarray(65)
-              ])
-                controller.enqueue(part)
-              controller.close()
-            }
-          }),
-          { headers: { 'content-length': String(bytes.length) } }
-        )
+        const range = new Headers(init.headers).get('Range')!
+        const [start, end] = range.slice(6).split('-').map(Number)
+        const part = bytes.subarray(start, end + 1)
+        if (start === 64) await new Promise(resolve => setTimeout(resolve, 2))
+        return new Response(part, {
+          status: 206,
+          headers: {
+            'content-length': String(part.length),
+            'content-range': 'bytes ' + start + '-' + end + '/' + bytes.length
+          }
+        })
       }
       authorized.push(token === 'Bearer fixture')
       const { key, size_bytes } = JSON.parse(String(init.body))
@@ -135,6 +132,23 @@ describe('cross-job archive cache', () => {
     expect(
       await withArchiveCache(options, 'v1.6.5', root, async dir => !!dir)
     ).toBe(false)
+  })
+
+  it('writes out-of-order ranges at the exact archive offsets', async () => {
+    await seed()
+    const bytes = Buffer.concat([
+      Buffer.from(files[0]),
+      Buffer.alloc(8 << 20, 65),
+      Buffer.from('tail')
+    ])
+    saved.set([...saved.keys()][0], bytes)
+    const restored = await withArchiveCache(
+      options,
+      tag,
+      root,
+      async dir => dir && readFile(join(dir, 'rhun-archives-v1', files[0]))
+    )
+    expect(restored?.equals(bytes.subarray(64))).toBe(true)
   })
 
   it('bypasses storage on policy opt-out or self-hosted jobs', async () => {

@@ -2,15 +2,7 @@ import * as core from '@actions/core'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { Readable } from 'node:stream'
-import {
-  mkdir,
-  mkdtemp,
-  open,
-  readdir,
-  rename,
-  rm,
-  stat
-} from 'node:fs/promises'
+import { mkdir, mkdtemp, open, readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ElideSetupActionOptions } from './options'
 import { withSpan } from './telemetry'
@@ -65,43 +57,70 @@ async function restore(dir: string, key: string) {
   const entry = await request('GetCacheEntryDownloadURL', key)
   if (entry.ok !== true || (entry.matched_key ?? entry.matchedKey) !== key)
     return false
-  const res = await fetch(
-    blobUrl(entry.signed_download_url ?? entry.signedDownloadUrl),
-    {
+  const url = blobUrl(entry.signed_download_url ?? entry.signedDownloadUrl)
+  const cancel = new AbortController()
+  const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(30000)])
+  async function range(start: number, end: number, total?: number) {
+    const res = await fetch(url, {
+      headers: { Range: 'bytes=' + start + '-' + end },
       redirect: 'error',
-      signal: AbortSignal.timeout(30000)
+      signal
+    })
+    const contentRange = res.headers.get('content-range')
+    const size = Number(contentRange?.split('/')[1])
+    if (
+      res.status !== 206 ||
+      !Number.isSafeInteger(size) ||
+      size <= 64 ||
+      size > maxSize ||
+      (total !== undefined && size !== total) ||
+      contentRange !== 'bytes ' + start + '-' + end + '/' + size ||
+      Number(res.headers.get('content-length')) !== end - start + 1 ||
+      res.headers.has('content-encoding')
+    ) {
+      await res.body?.cancel()
+      throw new Error('Invalid cache range')
     }
-  )
-  const size = Number(res.headers.get('content-length'))
-  if (
-    !res.ok ||
-    !res.body ||
-    !Number.isSafeInteger(size) ||
-    size <= 64 ||
-    size > maxSize
-  ) {
-    await res.body?.cancel()
-    throw new Error('Invalid cache entry')
+    const bytes = Buffer.from(await res.arrayBuffer())
+    if (bytes.length !== end - start + 1) throw new Error('Short cache range')
+    return { bytes, size }
   }
-  const path = join(dir, '.partial')
-  const file = await open(path, 'wx', 0o600)
-  const header = Buffer.alloc(64)
-  let received = 0
-  try {
-    for await (const bytes of res.body) {
-      const skip = Math.min(bytes.length, Math.max(0, header.length - received))
-      if (skip) header.set(bytes.subarray(0, skip), received)
-      received += bytes.length
-      if (received > size) throw new Error('Oversize cache entry')
-      if (skip < bytes.length) await file.writeFile(bytes.subarray(skip))
+  const header = await range(0, 63)
+  const name = header.bytes.toString('latin1')
+  if (!sha.test(name)) throw new Error('Malformed cache entry')
+  // Claim disjoint ranges and write them in place. All workers must settle
+  // before the file can be closed or the private directory removed.
+  const block = 8 << 20
+  let next = 64
+  const file = await open(join(dir, name), 'wx', 0o600)
+  async function worker() {
+    try {
+      while (next < header.size && !signal.aborted) {
+        const start = next
+        next += block
+        const { bytes } = await range(
+          start,
+          Math.min(next, header.size) - 1,
+          header.size
+        )
+        const { bytesWritten } = await file.write(
+          bytes,
+          0,
+          bytes.length,
+          start - 64
+        )
+        if (bytesWritten !== bytes.length) throw new Error('Short cache write')
+      }
+    } catch {
+      cancel.abort()
     }
+  }
+  try {
+    await Promise.all(Array.from({ length: 6 }, worker))
+    signal.throwIfAborted()
   } finally {
     await file.close()
   }
-  const name = header.toString('latin1')
-  if (!sha.test(name) || received !== size)
-    throw new Error('Malformed cache entry')
-  await rename(path, join(dir, name))
   return true
 }
 
@@ -122,7 +141,9 @@ async function save(dir: string, name: string, key: string) {
   try {
     const init = {
       method: 'PUT',
-      body: Readable.toWeb(stream) as ReadableStream<Uint8Array>,
+      body: Readable.toWeb(stream, {
+        strategy: { highWaterMark: 2 << 20, size: bytes => bytes.byteLength }
+      }) as ReadableStream<Uint8Array>,
       duplex: 'half',
       redirect: 'error' as const,
       signal: AbortSignal.timeout(30000),
@@ -177,6 +198,7 @@ export async function withArchiveCache<T>(
   if (!root) return install()
   const dir = join(root, 'rhun-archives-v1')
   try {
+    const start = performance.now()
     const hits = await withSpan('cache_restore', async () => {
       try {
         await mkdir(dir, { mode: 0o700 })
@@ -192,6 +214,16 @@ export async function withArchiveCache<T>(
       }
     })
     if (hits === undefined || (!hits && mode === 'read')) return install()
+    if (hits)
+      core.info(
+        '📦 Restored ' +
+          hits +
+          '/' +
+          count +
+          ' archives in ' +
+          ((performance.now() - start) / 1000).toFixed(1) +
+          's · verifying with Rhun'
+      )
     let result: T
     try {
       result = await install(root)
