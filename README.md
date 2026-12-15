@@ -19,10 +19,10 @@ This installs the latest release build of Elide and adds it to the `PATH`.
 
 ## Python and verified installs
 
-To try the v5 prerelease, pin `elide-dev/setup-elide@v5.0.0-rc.5`. The `v4` tag still tracks the stable release.
+To try the v5 prerelease, pin `elide-dev/setup-elide@v5.0.0-rc.6`. The `v4` tag still tracks the stable release.
 
 ```yaml
-- uses: elide-dev/setup-elide@v5.0.0-rc.5
+- uses: elide-dev/setup-elide@v5.0.0-rc.6
   with:
     version: '1.6.4'
     components: |
@@ -38,23 +38,23 @@ The action downloads the base runtime and Python overlay concurrently from the s
 
 ### Installer v2 and automatic fallback
 
-RC5 uses [Rhun](https://github.com/elide-dev/rhun) (`installer: v2`) by default for release installs. On Linux AMD64, Linux ARM64 and macOS ARM64, a bundled [native driver](native/README.md) runs signature verification, planning and installation. Windows and Intel Macs use the portable Node driver. Node handles GitHub inputs, downloads, release verification and outputs on every platform.
+RC6 uses [Rhun](https://github.com/elide-dev/rhun) (`installer: v2`) by default for release installs. On Linux AMD64, Linux ARM64 and macOS ARM64, a bundled [native driver](native/README.md) runs signature verification, planning and installation. Windows and Intel Macs use the portable Node driver. Node handles GitHub inputs, downloads, release verification and outputs on every platform.
 
 If v2 fails, the action automatically retries once with the verified v1 archive installer. Set `installer: v1` to bypass Rhun, or pin `elide-dev/setup-elide@v5.0.0-rc.2` to keep the previous defaults.
 
 ```yaml
-- uses: elide-dev/setup-elide@v5.0.0-rc.5
+- uses: elide-dev/setup-elide@v5.0.0-rc.6
   with:
     version: '1.6.4'
     components: python
     export_path: elide-only
 ```
 
-Omit `components` for just the runtime. Rhun needs a signed Elide installer built with the matching Rhun version and an immutable GitHub release with Zstd or ZIP assets for your platform. Use `channel: release` and `compression: auto`. When you omit `installer`, the action selects `archive` for custom URLs, local installations, preview or nightly channels, explicit gzip or xz compression, and `verify: 'false'`. Explicit `installer: v2` rejects these combinations.
+Omit `components` for just the runtime. Rhun needs a signed Elide installer and an immutable GitHub release for your platform. Use `channel: release` and `compression: auto` to let Rhun select the format. Explicit `installer: v2` also supports `compression: gzip` or `xz`. When you omit `installer`, requesting gzip or xz still selects the direct archive installer for compatibility. Custom URLs, local installations, preview or nightly channels and `verify: 'false'` also select the direct archive path and are incompatible with explicit v2.
 
-On a cold install the action downloads the signed installer, runtime and optional Python overlay in parallel. For verified GitHub archives of at least 64 MiB it requests up to four 16 MiB ranges per archive at once and writes them in order. Servers that ignore range requests can return the whole file. Interrupted or malformed transfers retry as a single download.
+On a cold install the action starts GitHub attestation verification and downloads the Elide installer and pinned Rhun 0.8 builder in parallel. After checking the installer signature it asks Rhun to select the runtime and optional Python formats. The action then downloads the selected archives from GitHub concurrently. For verified GitHub archives of at least 64 MiB it requests up to four 16 MiB ranges per archive at once and writes them in order. Servers that ignore range requests can return the whole file. Interrupted or malformed transfers retry as a single download.
 
-The action selects the pinned Rhun 0.8 builder for regenerated installers and retains 0.7 for matching older installers. Selection uses the installer bytes, so a backfill needs no workflow change. It checks the builder against a pinned SHA-256, then uses that builder and the Elide release public key to verify the installer **before executing it**. The action matches Rhun's signed plan to the version, platform, components, archive formats and exact GitHub-attested digests. Rhun checks each archive's bytes against its plan before extracting it. The v1 path computes SHA-256 in the action. A failed check rejects that attempt.
+For a matching older installer the action fetches the pinned Rhun 0.7 builder instead. Selection uses the installer bytes, so a backfill needs no workflow change. It checks the builder against a pinned SHA-256, then uses that builder and the Elide release public key to verify the installer **before executing it**. The action matches Rhun's signed plan to the version, platform, components, archive formats and exact GitHub-attested digests. Rhun checks each archive's bytes against its plan before extracting it. The v1 path computes SHA-256 in the action. A failed check rejects that attempt.
 
 The retry keeps the selected version, components and verifier. It reuses previously verified release metadata and checks each new archive against the signed digests. It never falls back to an unverified install. Only the successful installer adds Elide to PATH. The `installer` output reports `v1` after recovery. If both attempts fail, the step fails.
 
@@ -91,7 +91,7 @@ steps:
         release-assets.githubusercontent.com:443
         dl.elide.dev:443
 
-  - uses: elide-dev/setup-elide@v5.0.0-rc.5
+  - uses: elide-dev/setup-elide@v5.0.0-rc.6
     with:
       version: '1.6.4'
       verify: 'true'
@@ -240,16 +240,21 @@ If you choose an installer that doesn't match your platform (e.g., `msi` on Linu
 
 ## Faster cold installs
 
-Rhun prefers Zstd tar archives (including `.tzst` and `.tar.zst`) for each component independently, then ZIP when Zstd is unavailable. Rhun includes its own decoder. Elide 1.6.4 uses ZIP. With `installer: v1` or `archive`, `compression: auto` prefers gzip on Linux and macOS. On Linux AMD64, Linux ARM64 and Apple silicon, the action uses a [bundled native helper](native/README.md) to extract verified gzip runtimes into a private staging directory. The helper needs no extra downloads. If it cannot run, the action discards partial output and retries with system tar using the same verified archive. Custom paths, unverified downloads and component overlays use the standard extractor. Windows uses ZIP with v1. On slower connections, try `compression: xz` to download fewer bytes. Elide 1.6.4 for Linux AMD64 is 472 MB as xz and 670 MB as gzip.
+With `installer: v2` and `compression: auto`, Rhun picks a format for each archive from the signed installer. Rhun 0.8 considers Zstd, ZIP, gzip and xz using the published sizes, runner CPU and estimated bandwidth. The offline planner assumes 100 Mbps. On GitHub-hosted runners the action supplies a 1 Gbps estimate for GitHub release downloads. There is no separate speed probe. Rhun includes its own decoders.
+
+For a specific compression choice, set both `installer: v2` and `compression: gzip` or `compression: xz`. A cache hit reuses the verified installation regardless of compression.
+
+With `installer: v1` or `archive`, `compression: auto` prefers gzip on Linux and macOS. On Linux AMD64, Linux ARM64 and Apple silicon, the action uses a [bundled native helper](native/README.md) to extract verified gzip runtimes into a private staging directory. The helper needs no extra downloads. If it cannot run, the action discards partial output and retries with system tar using the same verified archive. Custom paths, unverified downloads and component overlays use the standard extractor. Windows uses ZIP with v1. On slower connections, try `compression: xz` to download fewer bytes. Elide 1.6.4 for Linux AMD64 is 472 MB as xz and 670 MB as gzip.
 
 ```yaml
-- uses: elide-dev/setup-elide@v5.0.0-rc.5
+- uses: elide-dev/setup-elide@v5.0.0-rc.6
   with:
     version: '1.6.4'
+    installer: v2
     compression: xz
 ```
 
-Linux requests up to four xz threads based on available CPU and memory. It respects existing `XZ_DEFAULTS` settings. The action falls back to gzip when xz is unavailable and a gzip asset exists. Both formats use the same verification policy and share the installed runtime cache. Custom URLs choose the format by filename.
+With v1, Linux requests up to four xz threads based on available CPU and memory. It respects existing `XZ_DEFAULTS` settings. The action falls back to gzip when xz is unavailable and a gzip asset exists. Both formats use the same verification policy and share the installed runtime cache. Custom URLs choose the format by filename.
 
 ## Caching
 
@@ -262,7 +267,7 @@ Cache hits trust the local runner. Only share the cache with trusted jobs. Set `
 On GitHub-hosted runners, `telemetry: 'true'` is the default. Self-hosted runners, unrecognized runners and local runs send nothing, including to custom collectors. Set `telemetry: 'false'` to disable both analytics and traces for this action.
 
 ```yaml
-- uses: elide-dev/setup-elide@v5.0.0-rc.5
+- uses: elide-dev/setup-elide@v5.0.0-rc.6
   with:
     telemetry: 'false'
 ```
@@ -278,7 +283,7 @@ The action sends one `setup-elide.install` event and a matching OpenTelemetry tr
 Configure an OTLP/HTTP endpoint to receive traces exclusively. The action skips the PostHog event and sends no data to Elide in this mode.
 
 ```yaml
-- uses: elide-dev/setup-elide@v5.0.0-rc.5
+- uses: elide-dev/setup-elide@v5.0.0-rc.6
   env:
     OTEL_EXPORTER_OTLP_ENDPOINT: https://collector.example.org
     OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}

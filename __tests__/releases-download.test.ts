@@ -998,6 +998,13 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
       expect((await downloadRelease(rhun)).cached).toBe(true)
       expect(downloadToolMock).toHaveBeenCalledTimes(4)
     })
+    it('asks the legacy installer to select formats before downloading', async () => {
+      legacy = true
+      builder = oldBuilder
+      json = JSON.stringify({ ...plan, format: 'txz' })
+      await expect(downloadRelease(rhun)).rejects.toThrow('No Elide archive')
+      expect(downloadToolMock).toHaveBeenCalledTimes(3)
+    })
     it('chooses the legacy builder for the same tag before backfill', async () => {
       legacy = true
       builder = oldBuilder

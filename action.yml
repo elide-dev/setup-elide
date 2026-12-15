@@ -22,7 +22,7 @@ inputs:
     default: ''
 
   compression:
-    description: 'Preferred Unix archive compression (auto, gzip, xz)'
+    description: 'Archive compression (auto, gzip, xz). Use installer v2 with auto for Rhun selection.'
     required: false
     default: 'auto'
 

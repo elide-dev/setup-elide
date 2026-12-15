@@ -198,7 +198,7 @@ async function downloadArchives(
       : undefined
     let formats: RhunFormat[] | undefined
     if (driver) {
-      if (driver.events && options.compression === 'auto') {
+      if (options.compression === 'auto') {
         formats = await preferredFormats(
           driver,
           tag,
@@ -207,11 +207,8 @@ async function downloadArchives(
           home
         )
       } else {
-        // Preserve the known ZIP route for legacy 0.7 auto installations.
-        const format = { gzip: 'tgz', xz: 'txz', auto: 'zip' } as const
-        formats = ['', ...options.components].map(
-          () => format[options.compression]
-        )
+        const format = options.compression === 'gzip' ? 'tgz' : 'txz'
+        formats = ['', ...options.components].map(() => format)
       }
     }
     let archives = selectArchives(options, version, formats)
