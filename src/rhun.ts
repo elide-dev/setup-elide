@@ -127,6 +127,6 @@ export async function installRhun(
   const formats = await withSpan('rhun', async () =>
     recordRhunEvents(await invoke(driver, args), components, compression)
   )
-  core.info('🔏 Rhun 0.9 verified the installer and GitHub release')
+  core.info('🔏 Rhun 0.10 verified the installer and GitHub release')
   core.info('⬇️  ' + formats.join(' + '))
 }

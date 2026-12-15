@@ -8,7 +8,7 @@ export function rhunCommand(work: string, options: string[]): string[] {
     'release.gpg',
     'installer.exe',
     '--trusted-stages',
-    '0.7,0.8,current',
+    '0.7,0.8,0.9,current',
     '--current-policy',
     '--',
     '--strict-ci',

@@ -77,7 +77,7 @@ set -eu
 test -x "$0"
 test ! -x installer.exe
 test -s release.gpg
-test "$1 $2 $3 $4 $5 $6 $7" = "--run release.gpg installer.exe --trusted-stages 0.7,0.8,current --current-policy --"
+test "$1 $2 $3 $4 $5 $6 $7" = "--run release.gpg installer.exe --trusted-stages 0.7,0.8,0.9,current --current-policy --"
 shift 7
 test "$1 $2 $3 $4" = "--strict-ci --require-release-attestation --github --events=jsonl-v2"
 test "$INSTALLER_TELEMETRY" = 0
