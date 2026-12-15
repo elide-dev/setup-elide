@@ -42,7 +42,10 @@ ziglib=$(zig env | sed -n 's/.*\.lib_dir = "\(.*\)",/\1/p')
   done
   sed -n '5,17p' tool/lib/runtime-sources/src/scr_musl.c
   printf '\n--- Zig and musl ---\n'
-  cat "$ziglib/../../LICENSE" "$ziglib/libc/musl/COPYRIGHT"
+  # Official Zig archives and distribution packages use different layouts.
+  license="$ziglib/../LICENSE"
+  if [[ ! -f $license ]]; then license="$ziglib/../../LICENSE"; fi
+  cat "$license" "$ziglib/libc/musl/COPYRIGHT"
 } > "$root/dist/native/NOTICES.txt"
 cd "$root/dist/native"
 sha256sum "${platforms[@]}" | jq -Rn '[inputs | split("  ") | {(.[1]): .[0]}] | add' > "$root/src/native-hashes.json"

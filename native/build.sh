@@ -35,7 +35,8 @@ else
         -isystem "$includes/$kernel-linux-any" -isystem "$includes/any-linux-any")
   echo 'int main(void){return 0;}' > empty.c
   zig cc -target "$target" -static -O2 empty.c -o empty -v 2>zig.log
-  mapfile -t libs < <(awk '/^ld.lld /{for (i=1;i<=NF;i++) if ($i ~ /\/(crt1.o|libc.a|libzigc.a|libcompiler_rt.a)$/) print $i}' zig.log)
+  # A cold Zig cache also logs a partial link that builds crt1.o.
+  mapfile -t libs < <(awk '/^ld[.]lld .* -o empty /{for (i=1;i<=NF;i++) if ($i ~ /\/(crt1.o|libc.a|libzigc.a|libcompiler_rt.a)$/) print $i}' zig.log)
   [[ ${#libs[@]} == 4 ]]
   ld=(-nostdlib -static "-Wl,--gc-sections,-z,noexecstack" "${libs[@]}")
 fi

@@ -1,5 +1,6 @@
 // CI runs this separately from the offline suite with a pinned builder.
 // A disposable publisher signs tiny test archives while Elide backfills.
+import { createHash, randomBytes } from 'node:crypto'
 import { expect, it } from 'bun:test'
 import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
@@ -114,7 +115,7 @@ linux amd64 base default glibc>=2.17 txz 471950632 0eb9c2bb1dca1d0f4d4c457f0f227
             'release.gpg',
             'installer.exe',
             '--trusted-stages',
-            '0.7,0.8,0.9,current',
+            '0.7,0.8,0.9,0.10,current',
             '--current-policy',
             '--',
             '--strict-ci',
@@ -141,7 +142,7 @@ linux amd64 base default glibc>=2.17 txz 471950632 0eb9c2bb1dca1d0f4d4c457f0f227
 
 for (const format of ['zip', 'tzst', 'tgz', 'txz'])
   it.skipIf(!builder)(
-    `verifies and installs a signed Rhun 0.10 ${format} runtime and Python overlay`,
+    `verifies and installs a signed Rhun 0.11 ${format} runtime and Python overlay`,
     async () => {
       await withBuilder(async (root, run, sign) => {
         await mkdir(join(root, 'bin'))
@@ -190,7 +191,7 @@ for (const format of ['zip', 'tzst', 'tgz', 'txz'])
             'release.gpg',
             'installer.exe',
             '--trusted-stages',
-            '0.7,0.8,0.9,current',
+            '0.7,0.8,0.9,0.10,current',
             '--current-policy',
             '--',
             '--strict-ci',
@@ -266,3 +267,63 @@ for (const format of ['zip', 'tzst', 'tgz', 'txz'])
     },
     60000
   )
+
+it.skipIf(!builder)(
+  'installs signed Zstandard chunks and rejects a damaged tail before publication',
+  async () => {
+    await withBuilder(async (root, run, sign) => {
+      const chunkSize = 4 << 20
+      const payload = randomBytes(chunkSize + 65536)
+      await mkdir(join(root, 'bin'))
+      await writeFile(join(root, 'bin/elide'), payload, { mode: 0o755 })
+      run('tar', '--format=ustar', '--zstd', '-cf', 'base.tzst', 'bin/elide')
+      const file = join(root, 'base.tzst')
+      const bytes = await readFile(file)
+      const digest = await sha256(file)
+      const hashes = []
+      for (let offset = 0; offset < bytes.length; offset += chunkSize)
+        hashes.push(
+          createHash('sha256')
+            .update(bytes.subarray(offset, offset + chunkSize))
+            .digest('hex')
+        )
+      expect(hashes.length).toBe(2)
+      await sign(`linux amd64 base default tzst ${bytes.length} ${digest} https://dl.elide.dev/base.tzst
+chunks-sha256 ${hashes.join(' ')}`)
+      const install = (home: string) =>
+        run(
+          '/bin/sh',
+          builder!,
+          '--run',
+          'release.gpg',
+          'installer.exe',
+          '--trusted-stages',
+          '0.7,0.8,0.9,0.10,current',
+          '--current-policy',
+          '--',
+          '--strict-ci',
+          '--events=jsonl-v2',
+          '--jobs=2',
+          '--archive=' + file,
+          '--install-dir=' + home,
+          '--install-digest=' + digest
+        )
+      const home = join(root, 'verified')
+      const events = install(home)
+        .toString()
+        .trim()
+        .split('\n')
+        .map(line => JSON.parse(line))
+      expect(events.at(-1)).toMatchObject({ event: 'result', ok: true })
+      expect((await readFile(join(home, 'bin/elide'))).equals(payload)).toBe(
+        true
+      )
+      bytes[chunkSize] ^= 1
+      await writeFile(file, bytes)
+      const damaged = join(root, 'damaged')
+      expect(() => install(damaged)).toThrow()
+      await expect(stat(damaged)).rejects.toThrow()
+    })
+  },
+  60000
+)
