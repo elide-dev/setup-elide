@@ -38,7 +38,7 @@ The action downloads the base runtime and Python overlay concurrently from the s
 
 ### Installer v2 and automatic fallback
 
-RC6 uses [Rhun](https://github.com/elide-dev/rhun) (`installer: v2`) by default for release installs. On Linux AMD64, Linux ARM64 and macOS ARM64, a bundled [native driver](native/README.md) runs signature verification, planning and installation. Windows and Intel Macs use the portable Node driver. Node handles GitHub inputs, downloads, release verification and outputs on every platform.
+RC6 uses [Rhun](https://github.com/elide-dev/rhun) (`installer: v2`) by default for release installs. On Linux AMD64, Linux ARM64 and macOS ARM64, a bundled [native driver](native/README.md) runs signature verification, planning and installation. Windows and Intel Macs use the portable Node driver. Node handles GitHub inputs, release verification, the installed runtime cache and outputs on every platform.
 
 If v2 fails, the action automatically retries once with the verified v1 archive installer. Set `installer: v1` to bypass Rhun, or pin `elide-dev/setup-elide@v5.0.0-rc.2` to keep the previous defaults.
 
@@ -52,15 +52,17 @@ If v2 fails, the action automatically retries once with the verified v1 archive 
 
 Omit `components` for just the runtime. Rhun needs a signed Elide installer and an immutable GitHub release for your platform. Use `channel: release` and `compression: auto` to let Rhun select the format. Explicit `installer: v2` also supports `compression: gzip` or `xz`. When you omit `installer`, requesting gzip or xz still selects the direct archive installer for compatibility. Custom URLs, local installations, preview or nightly channels and `verify: 'false'` also select the direct archive path and are incompatible with explicit v2.
 
-On a cold install the action starts GitHub attestation verification and downloads the Elide installer and pinned Rhun 0.8 builder in parallel. After checking the installer signature it asks Rhun to select the runtime and optional Python formats. The action then downloads the selected archives from GitHub concurrently. For verified GitHub archives of at least 64 MiB it requests up to four 16 MiB ranges per archive at once and writes them in order. Servers that ignore range requests can return the whole file. Interrupted or malformed transfers retry as a single download.
+**On `main` since RC6**, Rhun handles archive downloads directly. RC6 itself downloads archives in the action and passes local files to Rhun.
 
-For a matching older installer the action fetches the pinned Rhun 0.7 builder instead. Selection uses the installer bytes, so a backfill needs no workflow change. It checks the builder against a pinned SHA-256, then uses that builder and the Elide release public key to verify the installer **before executing it**. The action matches Rhun's signed plan to the version, platform, components, archive formats and exact GitHub-attested digests. Rhun checks each archive's bytes against its plan before extracting it. The v1 path computes SHA-256 in the action. A failed check rejects that attempt.
+On a cold install, the action checks the GitHub release attestation while it fetches the signed installer and Rhun builder. It verifies the builder against a pinned SHA-256 and uses it with the Elide release public key to verify the installer **before executing it**. Older signed installers use the matching 0.7 builder.
+
+The action checks one Rhun plan against the requested version, platform, components, permitted download locations and exact GitHub-attested digests. Rhun then downloads, verifies and unpacks each archive and applies the requested overlays. Rhun 0.8 prefers GitHub mirrors when the signed installer lists them. Elide 1.6.4 uses `dl.elide.dev`. GitHub tokens stay in the action. Runners with authenticated HTTPS proxies use the verified v1 retry.
 
 The retry keeps the selected version, components and verifier. It reuses previously verified release metadata and checks each new archive against the signed digests. It never falls back to an unverified install. Only the successful installer adds Elide to PATH. The `installer` output reports `v1` after recovery. If both attempts fail, the step fails.
 
-Rhun 0.8 reports separate runtime and Python archive read, verification, extraction and overlay timings in **Installation details**. They also appear as child spans when telemetry is enabled. The action consumes structured events locally and keeps raw installer output out of GitHub logs and telemetry.
+Rhun 0.8 reports separate runtime and Python download, verification, extraction and overlay timings in **Installation details**. They also appear as child spans when telemetry is enabled. The action consumes structured events locally and keeps raw installer output out of GitHub logs and telemetry.
 
-Rhun unpacks the verified local files without prompting, modifying shell profiles or sending its own telemetry. The action manages PATH, the job summary and [telemetry](#telemetry). Rhun uses a separate tool cache. Pin a version to reuse verified installations without network requests.
+Rhun runs without prompting, modifying shell profiles or sending its own telemetry. The action manages PATH, the job summary and [telemetry](#telemetry). The action caches completed v2 installations separately from v1. Rhun’s archive cache stays disabled. Pin a version to reuse verified installations without network requests.
 
 ### Release verification
 
@@ -102,8 +104,8 @@ steps:
 | Endpoint | Purpose |
 | --- | --- |
 | `api.github.com:443` | Resolve release metadata, look up the tag and fetch the signed release attestation. The built-in verifier checks the bundle locally. |
-| `github.com:443` | Request the pinned Rhun builder and each release archive by tag and asset name. |
-| `dl.elide.dev:443` | Download the signed Elide installer for Rhun. |
+| `github.com:443` | Request the pinned Rhun builder, GitHub mirrors and v1 release archives. |
+| `dl.elide.dev:443` | Download the signed installer and any archives served directly by Elide. |
 | `release-assets.githubusercontent.com:443` | Download the archive bytes after GitHub redirects the request. |
 
 Use YAML’s folded scalar (`>-`) so Harden-Runner receives a space-separated list. A verified tool-cache hit for an exact version skips these requests. Test the policy on a cold install, or use `no_cache: true` to exercise the download path.
@@ -240,7 +242,7 @@ If you choose an installer that doesn't match your platform (e.g., `msi` on Linu
 
 ## Faster cold installs
 
-With `installer: v2` and `compression: auto`, Rhun picks a format for each archive from the signed installer. Rhun 0.8 considers Zstd, ZIP, gzip and xz using the published sizes, runner CPU and estimated bandwidth. The offline planner assumes 100 Mbps. On GitHub-hosted runners the action supplies a 1 Gbps estimate for GitHub release downloads. There is no separate speed probe. Rhun includes its own decoders.
+With `installer: v2` and `compression: auto`, Rhun picks a format for each archive from the signed installer. Rhun 0.8 considers Zstd, ZIP, gzip and xz using the published sizes, runner CPU and estimated bandwidth. The action supplies a 1 Gbps estimate on GitHub-hosted runners and 100 Mbps elsewhere, using the same estimate for planning and installation. There is no separate speed probe. Rhun includes its own decoders.
 
 For a specific compression choice, set both `installer: v2` and `compression: gzip` or `compression: xz`. A cache hit reuses the verified installation regardless of compression.
 

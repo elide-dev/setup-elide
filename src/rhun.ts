@@ -17,14 +17,38 @@ const windows = process.platform === 'win32'
 // Keep command files, tokens and the runner's telemetry settings out of the
 // child. The action owns PATH, the GitHub summary and all telemetry.
 type Driver = { work: string; helper?: string; events: boolean }
+// Rhun now opens the HTTPS connections. Do not silently bypass a runner's
+// proxy, or pass credentials to the child. Authenticated proxies use v1.
+function proxyEnvironment() {
+  const env: Record<string, string> = {}
+  for (const key of ['HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY']) {
+    const value = process.env[key.toLowerCase()] || process.env[key]
+    if (!value) continue
+    if (key !== 'NO_PROXY') {
+      const url = new URL(value)
+      if (
+        !['http:', 'https:'].includes(url.protocol) ||
+        url.username ||
+        url.password ||
+        url.pathname !== '/' ||
+        url.search ||
+        url.hash
+      )
+        throw new Error('Proxy requires the verified archive installer')
+      env[key] = url.origin
+    } else env[key] = value
+  }
+  return env
+}
+
 async function invoke(
   { work, helper }: Driver,
   mode: 'verify' | 'plan' | 'install' | 'events',
-  paths: string[] = []
+  options: string[] = []
 ) {
   const [exe, ...args] = helper
-    ? [helper, mode, work, ...paths]
-    : rhunCommand(mode, work, paths)
+    ? [helper, mode, work, ...options]
+    : rhunCommand(mode, work, options)
   try {
     const { stdout } = await run(
       windows || helper ? exe : '/bin/sh',
@@ -32,6 +56,9 @@ async function invoke(
       {
         cwd: work,
         env: {
+          ...(mode === 'events' || mode === 'install'
+            ? proxyEnvironment()
+            : {}),
           HOME: work,
           TMPDIR: work,
           TMP: work,

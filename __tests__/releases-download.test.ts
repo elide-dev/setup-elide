@@ -983,6 +983,19 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
       expect((await downloadRelease(rhun)).verified).toBe(true)
       expect(downloadToolMock).toHaveBeenCalledTimes(2)
     })
+    it('keeps authenticated proxy credentials out of the installer', async () => {
+      const proxy = process.env.https_proxy
+      try {
+        process.env.https_proxy = 'https://user:secret@proxy.invalid:8443'
+        await expect(downloadRelease(rhun)).rejects.toThrow(
+          /^Rhun installation failed/
+        )
+        expect(cachedRelease(rhun, tag, true)).toBeUndefined()
+      } finally {
+        if (proxy === undefined) delete process.env.https_proxy
+        else process.env.https_proxy = proxy
+      }
+    })
     it('rejects a missing GitHub subject before asking Rhun to install', async () => {
       await writeFile(join(root, 'gh'), `#!/bin/sh\necho '${signed()}'\n`)
       await expect(downloadRelease(rhun)).rejects.toThrow(
