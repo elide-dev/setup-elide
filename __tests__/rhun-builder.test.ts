@@ -29,6 +29,7 @@ async function withBuilder(
         PATH: '/usr/bin:/bin',
         HOME: root,
         GNUPGHOME: root,
+        RUNNER_TOOL_CACHE: root,
         TMPDIR: root
       },
       timeout: 30000
@@ -181,7 +182,7 @@ for (const format of ['zip', 'tzst', 'tgz', 'txz'])
         const home = join(root, 'output')
         // These local fixture archives have no GitHub release. Exercise the
         // builder directly with a complete set of independent digest pins.
-        const offline = (dest: string, ...extra: string[]) =>
+        const install = (dest: string, cache: boolean, ...extra: string[]) =>
           run(
             '/bin/sh',
             builder!,
@@ -194,13 +195,23 @@ for (const format of ['zip', 'tzst', 'tgz', 'txz'])
             '--',
             '--strict-ci',
             '--events=jsonl-v2',
-            '--archive=' + files[0].file,
-            '--with-python=' + files[1].file,
+            ...(cache
+              ? [
+                  '--tool-cache',
+                  '--with-python',
+                  '--allow-origin=https://dl.elide.dev'
+                ]
+              : [
+                  '--archive=' + files[0].file,
+                  '--with-python=' + files[1].file
+                ]),
             '--install-dir=' + dest,
             '--install-digest=' + files[0].digest,
             '--component-digest=python:sha256:' + files[1].digest,
             ...extra
           )
+        const offline = (dest: string, ...extra: string[]) =>
+          install(dest, false, ...extra)
         const rejected = join(root, 'unverified')
         expect(() =>
           offline(
@@ -228,11 +239,27 @@ for (const format of ['zip', 'tzst', 'tgz', 'txz'])
         expect(
           await readFile(join(home, 'conf/components/python'), 'utf8')
         ).toContain('version=1.6.4')
+        const cache = join(root, 'rhun-archives-v1')
+        await mkdir(cache)
+        for (const { file, digest } of files)
+          await writeFile(join(cache, digest), await readFile(file))
+        const cached = install(join(root, 'restored'), true)
+          .toString()
+          .trim()
+          .split('\n')
+          .map(line => JSON.parse(line))
+        expect(
+          cached.filter(e => e.event === 'selection').map(e => e.source)
+        ).toEqual(['cache', 'cache'])
+        expect(cached.at(-1).ok).toBe(true)
         // Keep the signature and length intact, changing only the overlay bytes.
         const bytes = await readFile(files[1].file)
         bytes[0] ^= 1
         await writeFile(files[1].file, bytes)
         const bad = join(root, 'tampered')
+        await writeFile(join(cache, files[1].digest), bytes)
+        expect(() => install(bad, true)).toThrow()
+        await expect(stat(bad)).rejects.toThrow()
         expect(() => offline(bad)).toThrow()
         await expect(stat(bad)).rejects.toThrow()
       })
