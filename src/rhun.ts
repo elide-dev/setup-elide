@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process'
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
+import { withArchiveCache } from './archive-cache'
 import { nativeHelper } from './native'
 import { rhunCommand } from './rhun-command'
 import { sha256 } from './attestation'
@@ -19,7 +20,11 @@ const windows = process.platform === 'win32'
 // child. The action owns PATH, the GitHub summary and all telemetry.
 type Driver = { work: string; helper?: string; embedded: boolean }
 
-async function invoke({ work, helper }: Driver, options: string[]) {
+async function invoke(
+  { work, helper }: Driver,
+  options: string[],
+  cache?: string
+) {
   const [exe, ...args] = helper
     ? [helper, 'run', work, ...options]
     : rhunCommand(work, options)
@@ -31,6 +36,7 @@ async function invoke({ work, helper }: Driver, options: string[]) {
         cwd: work,
         env: {
           HOME: work,
+          ...(cache ? { RUNNER_TOOL_CACHE: cache } : {}),
           TMPDIR: work,
           TMP: work,
           TEMP: work,
@@ -102,9 +108,10 @@ export async function prepareRhun(dir: string, tag: string) {
 export async function installRhun(
   driver: Driver,
   tag: string,
-  { components, compression, token }: ElideSetupActionOptions,
+  options: ElideSetupActionOptions,
   home: string
 ) {
+  const { components, compression, token } = options
   const args = [
     '--install-dir=' + resolve(home),
     '--expect-release=elide-dev/elide@' + tag,
@@ -124,9 +131,20 @@ export async function installRhun(
     await writeFile(join(driver.work, 'release.json.bundle'), proof)
     args.push('--release-bundle=release.json.bundle')
   }
-  const formats = await withSpan('rhun', async () =>
-    recordRhunEvents(await invoke(driver, args), components, compression)
+  const { formats, archiveHit } = await withArchiveCache(
+    options,
+    tag,
+    driver.work,
+    cache =>
+      withSpan('rhun', async () =>
+        recordRhunEvents(
+          await invoke(driver, cache ? [...args, '--tool-cache'] : args, cache),
+          components,
+          compression
+        )
+      )
   )
+  core.setOutput('archive-cache-hit', String(archiveHit))
   core.info('🔏 Rhun 0.10 verified the installer and GitHub release')
   core.info('⬇️  ' + formats.join(' + '))
 }

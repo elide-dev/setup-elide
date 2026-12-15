@@ -61,8 +61,13 @@ inputs:
     required: false
     default: 'true'
 
+  cache:
+    description: 'Reuse release archives between GitHub-hosted jobs with installer v2'
+    required: false
+    default: 'false'
+
   no_cache:
-    description: 'Disable tool caching'
+    description: 'Disable tool and archive caching'
     required: false
     default: 'false'
 
@@ -99,6 +104,9 @@ outputs:
 
   native:
     description: 'Whether the bundled native driver ran Rhun or extracted the runtime during this step'
+  archive-cache-hit:
+    description: 'Whether Rhun verified all selected archives from the cross-job cache'
+
   cached:
     description: 'Whether a cached installation was used'
 

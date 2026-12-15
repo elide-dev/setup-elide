@@ -13,6 +13,8 @@ import buildOptions, {
 
 describe('action options', () => {
   it('should apply sensible defaults', () => {
+    expect(buildOptions().cache).toBe(false)
+    expect(buildOptions({ cache: true }).cache).toBe(true)
     expect(buildOptions()).not.toBeNull()
     expect(buildOptions({})).not.toBeNull()
     expect(buildOptions().os).toEqual(normalizeOs(process.platform))

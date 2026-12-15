@@ -108,6 +108,8 @@ function timingRows() {
     ['attestation', 'Attestation'],
     ['hash', 'SHA-256'],
     ['extract', 'Extraction'],
+    ['cache_restore', 'Archive cache lookup and restore'],
+    ['cache_save', 'Archive cache save'],
     ['rhun', 'Rhun install'],
     ['rhun.base.download', 'Runtime download'],
     ['rhun.python.download', 'Python download'],
