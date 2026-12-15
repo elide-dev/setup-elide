@@ -164,7 +164,13 @@ printf '%s\\n' "$0" "$@"
           )
         }
         const base = [join(root, 'runtime $(false)'), join(root, 'elide.zip')]
-        for (const mode of ['verify', 'plan', 'install', 'events']) {
+        for (const mode of [
+          'verify',
+          'plan',
+          'hosted-plan',
+          'install',
+          'events'
+        ]) {
           for (const paths of mode === 'verify'
             ? [[]]
             : [base, [...base, 'python', join(root, 'python.zip')]]) {

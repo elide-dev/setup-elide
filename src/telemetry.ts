@@ -1,3 +1,4 @@
+import type { RhunFormat } from './rhun'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -125,7 +126,7 @@ export function initTelemetry(
   }
 }
 
-export function recordRhunFormat(format: 'zip' | 'tzst') {
+export function recordRhunFormat(format: RhunFormat) {
   if (current) current.properties.compression = format
 }
 

@@ -17,7 +17,7 @@ import { sha256 } from '../src/attestation'
 import { stepTimings } from '../src/telemetry'
 
 const builder = process.env.TEST_RHUN_BUILDER
-for (const format of ['zip', 'tzst'])
+for (const format of ['zip', 'tzst', 'tgz', 'txz'])
   it.skipIf(!builder)(
     `verifies and installs a signed Rhun 0.8 ${format} runtime and Python overlay`,
     async () => {
@@ -51,7 +51,18 @@ for (const format of ['zip', 'tzst'])
         ]) {
           if (format === 'zip') run('zip', '-q', name + '.zip', path)
           else
-            run('tar', '--format=ustar', '--zstd', '-cf', name + '.tzst', path)
+            run(
+              'tar',
+              '--format=ustar',
+              format === 'tzst'
+                ? '--zstd'
+                : format === 'txz'
+                  ? '--xz'
+                  : '--gzip',
+              '-cf',
+              name + '.' + format,
+              path
+            )
         }
         const files = await Promise.all(
           ['base', 'python'].map(async name => {
@@ -123,11 +134,22 @@ component python ${files[1].row}
             return dest
           }
         }))
-        const { prepareRhun, installRhun } = await import('../src/rhun')
+        const { prepareRhun, installRhun, preferredFormats } = await import(
+          '../src/rhun'
+        )
         const driver = await prepareRhun(root, 'v1.6.4')
         expect(driver.helper).toBeTruthy()
         expect(driver.events).toBe(true)
         const home = join(root, 'output')
+        expect(
+          await preferredFormats(
+            driver,
+            'v1.6.4',
+            'linux-amd64',
+            ['python'],
+            home
+          )
+        ).toEqual([format, format])
         await installRhun(
           driver,
           'v1.6.4',

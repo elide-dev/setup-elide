@@ -24,7 +24,8 @@ export function rhunCommand(
     args.push('--with-' + paths[i] + '=' + paths[i + 1])
   }
   if (phase === 'events') args.push('--events=jsonl')
-  if (phase === 'plan') {
+  if (phase === 'hosted-plan') args.push('--mbps=1000')
+  if (phase === 'plan' || phase === 'hosted-plan') {
     args.push('--plan')
     args.push('--json')
   }

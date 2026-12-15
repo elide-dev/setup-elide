@@ -56,18 +56,25 @@ describe('action options', () => {
     expect(buildOptions({ export_path: true }).export_path).toBeTruthy()
     expect(buildOptions({ export_path: false }).export_path).toBeFalsy()
   })
-  it('requires immutable releases and ZIP selection with Rhun', () => {
+  it('requires immutable releases and accepts Rhun compression overrides', () => {
     expect(normalizeInstaller(' V1 ')).toBe('v1')
     expect(normalizeInstaller(' V2 ')).toBe('v2')
     expect(normalizeInstaller(' RHUN ')).toBe('v2')
     expect(validateInstallerForPlatform('v2', 'linux').valid).toBe(true)
     expect(buildOptions({ installer: 'v2' }).verify).toBe('true')
+    for (const compression of ['gzip', 'xz'] as const) {
+      expect(buildOptions({ installer: 'v2', compression })).toMatchObject({
+        installer: 'v2',
+        compression,
+        verify: 'true'
+      })
+      expect(buildOptions({ compression }).installer).toBe('archive')
+    }
     for (const invalid of [
       { verify: 'false' },
       { version: 'local' },
       { custom_url: 'https://example.org' },
-      { channel: 'nightly' },
-      { compression: 'xz' }
+      { channel: 'nightly' }
     ] as const) {
       expect(buildOptions(invalid).installer).toEqual('archive')
       expect(() => buildOptions({ installer: 'v2', ...invalid })).toThrow(

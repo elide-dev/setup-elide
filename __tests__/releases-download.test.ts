@@ -884,13 +884,19 @@ test "$INSTALLER_TELEMETRY" = 0
 test -z "\${GITHUB_TOKEN-}\${GITHUB_OUTPUT-}"
 home=\${5#--install-dir=}
 test "$6" = --archive
-test -f "$7"
-test -f "\${8#--with-python=}"
+if [ "$#" -eq 11 ]; then
+  test "$9" = --mbps=1000
+  test "\${10}" = --plan
+  echo '${json}'
+  exit
+fi
 if [ "$#" -eq 10 ]; then
   test "$9" = --plan
   echo '${json}'
   exit
 fi
+test -f "$7"
+test -f "\${8#--with-python=}"
 ${
   legacy
     ? 'test "$#" = 8'
@@ -912,20 +918,61 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
         return file
       })
     })
-    it('prefers Zstd independently for the runtime and Python, preserving ZIP fallback', () => {
-      const choose = (names: string[]) =>
-        selectArchives(rhun, {
-          tag_name: tag,
-          userProvided: true,
-          assets: names.map(name => ({ name, url: name }))
-        }).map(a => a.name)
+    it('maps Rhun choices to exact GitHub names and never guesses another format', () => {
       for (const ext of ['tzst', 'tar.zst', 'tar.zstd', 'zst']) {
         const base = zip.replace(/zip$/, ext)
         const python = overlay.replace(/zip$/, ext)
-        expect(choose([zip, overlay, base])).toEqual([base, overlay])
-        expect(choose([zip, overlay, python])).toEqual([zip, python])
-        expect(choose([zip, overlay, base, python])).toEqual([base, python])
+        const version = {
+          tag_name: tag,
+          userProvided: true,
+          assets: [zip, overlay, base, python].map(name => ({
+            name,
+            url: name
+          }))
+        }
+        expect(
+          selectArchives(rhun, version, ['tzst', 'zip']).map(a => a.name)
+        ).toEqual([base, overlay])
+        expect(
+          selectArchives(rhun, version, ['zip', 'tzst']).map(a => a.name)
+        ).toEqual([zip, python])
+        expect(() => selectArchives(rhun, version, ['txz', 'tzst'])).toThrow(
+          'No Elide archive'
+        )
+        expect(() => selectArchives(rhun, version)).toThrow('Missing Rhun')
       }
+    })
+    it('uses the signed plan for mixed formats before downloading either archive', async () => {
+      const runtime = zip.replace(/zip$/, 'tgz')
+      const py = overlay.replace(/zip$/, 'txz')
+      const names = [zip, overlay, runtime, py]
+      requestMock.mockResolvedValue({
+        data: {
+          ...release,
+          assets: names.map(name => ({
+            name,
+            browser_download_url: 'https://example.org/' + name
+          }))
+        }
+      })
+      const subject = names.map(name => ({
+        name,
+        digest: { sha256: digestOf(name) }
+      }))
+      await writeFile(
+        join(root, 'gh'),
+        `#!/bin/sh\necho '${signed({ ...statement, subject })}'\n`
+      )
+      json = JSON.stringify({
+        ...plan,
+        format: 'tgz',
+        sha256: digestOf(runtime),
+        components: [{ name: 'python', format: 'txz', sha256: digestOf(py) }]
+      })
+      expect((await downloadRelease(rhun)).verified).toBe(true)
+      expect(downloadToolMock.mock.calls.map(call => call[0]).slice(2)).toEqual(
+        ['https://example.org/' + runtime, 'https://example.org/' + py]
+      )
     })
     it('rejects a missing GitHub subject before asking Rhun to install', async () => {
       await writeFile(join(root, 'gh'), `#!/bin/sh\necho '${signed()}'\n`)
@@ -959,7 +1006,7 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
         'https://example.org/legacy/rhun.exe',
         expect.any(String)
       )
-      expect(downloadToolMock).toHaveBeenCalledTimes(4)
+      expect(downloadToolMock).toHaveBeenCalledTimes(5)
     })
     it('checks the legacy pin independently of the current one', async () => {
       legacy = true
@@ -975,7 +1022,7 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
       await expect(downloadRelease(rhun)).rejects.toThrow(
         'signature verification failed'
       )
-      expect(downloadToolMock).toHaveBeenCalledTimes(4)
+      expect(downloadToolMock).toHaveBeenCalledTimes(2)
     })
     it('rejects malformed plan output', async () => {
       json = '::error::do not echo this'
@@ -991,7 +1038,7 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
       add_path: true,
       register: true,
       telemetry: 'enabled',
-      format: 'tgz',
+      format: 'unknown',
       sha256: digestOf('different'),
       components: [{ ...plan.components[0], sha256: 'wrong' }]
     })) {
@@ -1015,10 +1062,9 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
       expect(downloadToolMock).not.toHaveBeenCalled()
     })
     it('does not downgrade on a bootstrap download error', async () => {
-      downloadToolMock
-        .mockResolvedValueOnce('unused')
-        .mockResolvedValueOnce('unused')
-        .mockRejectedValueOnce(new Error('builder download failed'))
+      downloadToolMock.mockRejectedValueOnce(
+        new Error('builder download failed')
+      )
       await expect(downloadRelease(rhun)).rejects.toThrow(
         'builder download failed'
       )
@@ -1033,7 +1079,7 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
       { ...options, installer: 'v2', version: 'latest' },
       selection
     ).catch(error => error)
-    expect(first.message).toContain('No Elide archive')
+    expect(first.message).toContain('builder SHA-256')
     expect(requestMock).toHaveBeenCalledTimes(1)
     expect((await downloadRelease(fallback, selection)).verified).toBe(true)
     expect(requestMock).toHaveBeenCalledTimes(1)

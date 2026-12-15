@@ -1,7 +1,7 @@
 import * as core from '@actions/core'
 import * as toolCache from '@actions/tool-cache'
 import { execFile } from 'node:child_process'
-import { chmod, mkdir, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { nativeHelper } from './native'
@@ -19,7 +19,7 @@ const windows = process.platform === 'win32'
 type Driver = { work: string; helper?: string; events: boolean }
 async function invoke(
   { work, helper }: Driver,
-  mode: 'verify' | 'plan' | 'install' | 'events',
+  mode: 'verify' | 'plan' | 'hosted-plan' | 'install' | 'events',
   paths: string[] = []
 ) {
   const [exe, ...args] = helper
@@ -56,6 +56,7 @@ async function invoke(
     const phase = {
       verify: 'installer signature verification',
       plan: 'planning',
+      'hosted-plan': 'planning',
       events: 'installation',
       install: 'installation'
     }[mode]
@@ -79,7 +80,12 @@ export async function prepareRhun(dir: string, tag: string) {
   const installerUrl = `https://dl.elide.dev/artifacts/release/${version}/installer/installer.exe`
   const installer = join(work, 'installer.exe')
   const builder = join(work, 'rhun.exe')
-  await toolCache.downloadTool(installerUrl, installer)
+  // Planning gates archive selection, so overlap both bootstrap transfers.
+  const [image, current] = await Promise.allSettled([
+    toolCache.downloadTool(installerUrl, installer),
+    toolCache.downloadTool(trust.builder, builder)
+  ])
+  if (image.status === 'rejected') throw image.reason
   // The same Elide tag can be reissued with a new installer. Select only
   // the verifier here. Never retry a rejected signature with another builder.
   const legacy =
@@ -90,7 +96,10 @@ export async function prepareRhun(dir: string, tag: string) {
     join(work, 'release.gpg'),
     Buffer.from(trust.publicKey, 'base64')
   )
-  await toolCache.downloadTool(pin.builder, builder)
+  if (legacy) {
+    await rm(builder, { force: true })
+    await toolCache.downloadTool(pin.builder, builder)
+  } else if (current.status === 'rejected') throw current.reason
   if ((await sha256(builder)) !== pin.sha256)
     throw new Error('Rhun builder SHA-256 digest mismatch')
   // The portable shell launcher resolves itself with command -v. macOS sh
@@ -104,30 +113,29 @@ export async function prepareRhun(dir: string, tag: string) {
 
 type Archive = { file: string; digest: string }
 
-function format(file: string) {
+export type RhunFormat = 'zip' | 'tgz' | 'txz' | 'tzst'
+function format(file: string): RhunFormat {
+  if (file.endsWith('.tgz')) return 'tgz'
+  if (file.endsWith('.txz')) return 'txz'
   if (file.endsWith('.zip')) return 'zip'
   if (/\.(?:t?zst|t?zstd)$/.test(file)) return 'tzst'
   throw new Error('Unsupported Rhun archive format')
 }
-export async function installRhun(
-  driver: Driver,
+
+function pathsFor(home: string, components: Component[], files: string[]) {
+  return [
+    resolve(home),
+    resolve(files[0]),
+    ...components.flatMap((component, i) => [component, resolve(files[i + 1])])
+  ]
+}
+
+function parsePlan(
+  json: string,
   tag: string,
   platform: string,
-  components: Component[],
-  files: Archive[],
-  home: string
+  components: Component[]
 ) {
-  const paths = [
-    resolve(home),
-    resolve(files[0].file),
-    ...components.flatMap((component, i) => [
-      component,
-      resolve(files[i + 1].file)
-    ])
-  ]
-  // Bind the signed plan to the exact GitHub assets. No remote package
-  // resolution or second download is needed, including for overlays.
-  const json = await invoke(driver, 'plan', paths)
   let plan
   try {
     plan = JSON.parse(json)
@@ -142,18 +150,69 @@ export async function installRhun(
     plan.add_path !== false ||
     plan.register !== false ||
     plan.telemetry != null ||
-    plan.format !== format(files[0].file) ||
-    plan.sha256 !== files[0].digest ||
     !Array.isArray(plan.components) ||
     plan.components.length !== components.length ||
-    components.some((name, i) => {
-      const item = plan.components[i]
-      return (
-        item?.name !== name ||
-        item.format !== format(files[i + 1].file) ||
-        item.sha256 !== files[i + 1].digest
+    components.some((name, i) => plan.components[i]?.name !== name)
+  )
+    throw new Error(
+      'Rhun signed plan does not match the verified Elide release'
+    )
+  return [plan, ...plan.components].map(
+    (item): { format: RhunFormat; digest: string } => {
+      if (
+        !['zip', 'tgz', 'txz', 'tzst'].includes(item.format) ||
+        typeof item.sha256 !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(item.sha256)
       )
-    })
+        throw new Error(
+          'Rhun signed plan does not match the verified Elide release'
+        )
+      return { format: item.format, digest: item.sha256 }
+    }
+  )
+}
+
+// Rhun treats a recognized filename suffix as a format override. Extensionless
+// local paths allow it to rank the signed alternatives without fetching them.
+export async function preferredFormats(
+  driver: Driver,
+  tag: string,
+  platform: string,
+  components: Component[],
+  home: string
+) {
+  const names = ['base', ...components].map(name => join(driver.work, name))
+  // Offline plans assume 100 Mbps. Hosted GitHub release transfers typically
+  // exceed that, so supply a 1 Gbps estimate without an extra network probe.
+  const mode =
+    process.env.RUNNER_ENVIRONMENT === 'github-hosted' ? 'hosted-plan' : 'plan'
+  const json = await invoke(driver, mode, pathsFor(home, components, names))
+  return parsePlan(json, tag, platform, components).map(item => item.format)
+}
+
+export async function installRhun(
+  driver: Driver,
+  tag: string,
+  platform: string,
+  components: Component[],
+  files: Archive[],
+  home: string
+) {
+  const paths = pathsFor(
+    home,
+    components,
+    files.map(f => f.file)
+  )
+  // Re-plan with concrete filenames and check every GitHub attested digest.
+  // Never fetch a URL from the installer or trust an unbound preference.
+  const json = await invoke(driver, 'plan', paths)
+  const items = parsePlan(json, tag, platform, components)
+  if (
+    items.length !== files.length ||
+    items.some(
+      (item, i) =>
+        item.format !== format(files[i].file) || item.digest !== files[i].digest
+    )
   )
     throw new Error(
       'Rhun signed plan does not match the verified Elide release'

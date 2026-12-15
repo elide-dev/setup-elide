@@ -8,7 +8,12 @@ import { mkdir, mkdtemp, readFile, rename, rm, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { checkDigest, sha256, verifyRelease } from './attestation'
-import { installRhun, prepareRhun } from './rhun'
+import {
+  installRhun,
+  prepareRhun,
+  preferredFormats,
+  type RhunFormat
+} from './rhun'
 import { downloadAsset } from './download'
 import { extractNative } from './native'
 import { extractTar } from './extract'
@@ -28,21 +33,32 @@ export function platform(options: Options) {
   return `${os}-${arch}`
 }
 
+const extensionsByFormat: Record<RhunFormat, string[]> = {
+  tzst: ['tzst', 'tar.zst', 'tar.zstd', 'tzstd', 'zst', 'zstd'],
+  tgz: ['tgz'],
+  txz: ['txz'],
+  zip: ['zip']
+}
+
 export function selectArchives(
   options: Options,
-  version: ElideVersionInfo
+  version: ElideVersionInfo,
+  formats?: RhunFormat[]
 ): ReleaseAsset[] {
-  // Prefer gzip on hosted runners. It decompresses faster than xz.
-  const extensions =
-    options.installer === 'v2'
-      ? ['tzst', 'tar.zst', 'tar.zstd', 'tzstd', 'zst', 'zstd', 'zip']
+  return ['', ...options.components].map((component, i) => {
+    const prefix = component ? `elide.${component}` : 'elide'
+    // Only the verified installer chooses v2 auto formats. v1 keeps its
+    // existing per-component fallback and uses host decoders.
+    const planned = formats?.[i]
+    if (options.installer === 'v2' && !planned)
+      throw new Error('Missing Rhun archive selection')
+    const extensions = planned
+      ? extensionsByFormat[planned]
       : options.os === 'windows'
         ? ['zip']
         : options.compression === 'xz'
           ? ['txz', 'tgz']
           : ['tgz', 'txz']
-  return ['', ...options.components].map(component => {
-    const prefix = component ? `elide.${component}` : 'elide'
     for (const ext of extensions) {
       const name = `${prefix}.${platform(options)}.${ext}`
       const asset = version.assets?.find(a => a.name === name)
@@ -129,15 +145,16 @@ export function cachedRelease(
 }
 
 async function downloadArchives(
-  archives: ReleaseAsset[],
-  tag: string,
+  version: ElideVersionInfo,
+  home: string,
   options: Options,
   verified: boolean,
   dir: string,
   selection: ReleaseSelection
 ) {
+  const tag = version.tag_name
   const rhun = options.installer === 'v2'
-  const downloads = archives.map(async archive => {
+  const transfer = async (archive: ReleaseAsset) => {
     const step = archive.name.startsWith('elide.python.')
       ? 'download.python'
       : 'download.runtime'
@@ -174,7 +191,47 @@ async function downloadArchives(
           ? await withSpan('hash', () => sha256(file))
           : undefined
     }
-  })
+  }
+  const stage = async () => {
+    const driver = rhun
+      ? await withSpan('bootstrap', () => prepareRhun(dir, tag))
+      : undefined
+    let formats: RhunFormat[] | undefined
+    if (driver) {
+      if (driver.events && options.compression === 'auto') {
+        formats = await preferredFormats(
+          driver,
+          tag,
+          platform(options),
+          options.components,
+          home
+        )
+      } else {
+        // Preserve the known ZIP route for legacy 0.7 auto installations.
+        const format = { gzip: 'tgz', xz: 'txz', auto: 'zip' } as const
+        formats = ['', ...options.components].map(
+          () => format[options.compression]
+        )
+      }
+    }
+    let archives = selectArchives(options, version, formats)
+    if (
+      !driver &&
+      process.platform === 'linux' &&
+      archives.some(a => a.name.endsWith('.txz')) &&
+      !(await which('xz'))
+    ) {
+      archives = selectArchives({ ...options, compression: 'gzip' }, version)
+      if (archives.some(a => a.name.endsWith('.txz')))
+        throw new Error(
+          'This release requires xz. Install xz-utils on the runner.'
+        )
+      core.info('xz is unavailable on this runner. Using gzip instead.')
+    }
+    core.info(`⬇️  ${archives.map(a => a.name).join(' + ')} · ${tag}`)
+    const downloadsDone = await Promise.allSettled(archives.map(transfer))
+    return { driver, downloadsDone }
+  }
   // Wait for all writes before cleaning up, even if a transfer or verification fails.
   const results = await Promise.allSettled([
     verified
@@ -184,15 +241,15 @@ async function downloadArchives(
             verifyRelease(tag, options.token, options.verifier)
           )
       : undefined,
-    rhun ? withSpan('bootstrap', () => prepareRhun(dir, tag)) : undefined,
-    ...downloads
+    stage()
   ] as const)
-  const [attestation, bootstrap, ...downloadsDone] = results
+  const [attestation, staging] = results
   if (attestation.status === 'rejected') throw attestation.reason
   // Reuse only successful proof for this tag. Hash every new download independently.
   const digests = attestation.value
   if (digests) selection.attestation = { tag, digests }
-  if (bootstrap.status === 'rejected') throw bootstrap.reason
+  if (staging.status === 'rejected') throw staging.reason
+  const { driver, downloadsDone } = staging.value
   const files = downloadsDone.map(result => {
     if (result.status === 'rejected') throw result.reason
     const { name, digest } = result.value
@@ -204,7 +261,7 @@ async function downloadArchives(
     if (digests && !rhun) checkDigest(digests, name, digest ?? '')
     return { ...result.value, digest: expected ?? '' }
   })
-  return { files, rhun: bootstrap.value }
+  return { files, rhun: driver }
 }
 
 export async function installArchives(
@@ -216,20 +273,6 @@ export async function installArchives(
   const tag = version.tag_name
   if (options.installer === 'v2' && !verified)
     throw new Error('Rhun requires verified release archives')
-  let archives = selectArchives(options, version)
-  if (
-    process.platform === 'linux' &&
-    archives.some(a => a.name.endsWith('.txz')) &&
-    !(await which('xz'))
-  ) {
-    archives = selectArchives({ ...options, compression: 'gzip' }, version)
-    if (archives.some(a => a.name.endsWith('.txz'))) {
-      throw new Error(
-        'This release requires xz. Install xz-utils on the runner.'
-      )
-    }
-    core.info('xz is unavailable on this runner. Using gzip instead.')
-  }
   const cache = cachePath(options, tag, verified)
   const explicit = options.install_path !== defaults.install_path
   const temp = process.env.RUNNER_TEMP || tmpdir()
@@ -244,10 +287,9 @@ export async function installArchives(
         'Set install_path to an empty directory for release archives'
       )
     }
-    core.info(`⬇️  ${archives.map(a => a.name).join(' + ')} · ${tag}`)
     const { files, rhun } = await downloadArchives(
-      archives,
-      tag,
+      version,
+      home,
       options,
       verified,
       work,

@@ -134,6 +134,18 @@ jobs:
             runner: ubuntu-latest
             native: true
             version: '1.6.4'
+          - name: linux-amd64 (Rhun gzip)
+            runner: ubuntu-latest
+            installer: v2
+            compression: gzip
+            native: true
+            version: '1.6.4'
+          - name: linux-amd64 (Rhun xz)
+            runner: ubuntu-latest
+            installer: v2
+            compression: xz
+            native: true
+            version: '1.6.4'
           - name: linux-amd64 (default, Rhun)
             runner: ubuntu-latest
             native: true

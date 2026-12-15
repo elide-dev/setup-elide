@@ -294,8 +294,7 @@ export function normalizeArch(arch: string): 'amd64' | 'aarch64' {
 export default function buildOptions(
   opts: Partial<ElideSetupActionOptions> = {}
 ): ElideSetupActionOptions {
-  // Only infer an archive installer when the caller omitted the method and
-  // explicitly requested a mode that Rhun cannot install.
+  // Preserve the direct archive path for existing compression-only callers.
   const archiveOnly =
     opts.custom_url ||
     opts.version === 'local' ||
@@ -313,8 +312,6 @@ export default function buildOptions(
       throw new Error('Rhun requires an official Elide release')
     if (opts.verify === 'false')
       throw new Error('Rhun requires release verification')
-    if (opts.compression && opts.compression !== 'auto')
-      throw new Error('Rhun selects ZIP archives. Leave compression on auto.')
   }
   return {
     ...defaults,
