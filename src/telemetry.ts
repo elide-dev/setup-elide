@@ -17,6 +17,7 @@ type Stage =
   | 'install'
   | 'download'
   | 'bootstrap'
+  | 'rhun'
   | 'attestation'
   | 'hash'
   | 'extract'
@@ -260,7 +261,7 @@ export function recordRhunEvents(output: string) {
       e.event !== 'complete' ||
       e.ok !== true ||
       !['base', 'python'].includes(e.component) ||
-      !['read', 'verify', 'extract', 'overlay'].includes(e.phase) ||
+      !['download', 'read', 'verify', 'extract', 'overlay'].includes(e.phase) ||
       !Number.isSafeInteger(e.duration_ms) ||
       !Number.isSafeInteger(e.elapsed_ms) ||
       e.duration_ms < 0 ||
@@ -274,6 +275,14 @@ export function recordRhunEvents(output: string) {
     timings.set(name, e.duration_ms)
     if (!current) continue
     current.properties[name.replaceAll('.', '_') + '_ms'] = e.duration_ms
+    if (e.phase === 'download')
+      current.properties.download_ms = Math.max(
+        Number(current.properties.download_ms ?? 0),
+        e.duration_ms
+      )
+    if (e.phase === 'extract')
+      current.properties.extract_ms =
+        Number(current.properties.extract_ms ?? 0) + e.duration_ms
     const end = started + e.elapsed_ms
     current.tracer
       .startSpan(

@@ -7,7 +7,7 @@ import { promisify } from 'node:util'
 import { nativeHelper } from './native'
 import { rhunCommand } from './rhun-command'
 import { sha256 } from './attestation'
-import type { Component } from './options'
+import type { Component, Compression } from './options'
 import { recordRhunEvents, recordRhunFormat, withSpan } from './telemetry'
 import trust from './rhun-trust.json' with { type: 'json' }
 
@@ -19,7 +19,7 @@ const windows = process.platform === 'win32'
 type Driver = { work: string; helper?: string; events: boolean }
 async function invoke(
   { work, helper }: Driver,
-  mode: 'verify' | 'plan' | 'hosted-plan' | 'install' | 'events',
+  mode: 'verify' | 'plan' | 'install' | 'events',
   paths: string[] = []
 ) {
   const [exe, ...args] = helper
@@ -56,7 +56,6 @@ async function invoke(
     const phase = {
       verify: 'installer signature verification',
       plan: 'planning',
-      'hosted-plan': 'planning',
       events: 'installation',
       install: 'installation'
     }[mode]
@@ -111,30 +110,19 @@ export async function prepareRhun(dir: string, tag: string) {
   return driver
 }
 
-type Archive = { file: string; digest: string }
-
 export type RhunFormat = 'zip' | 'tgz' | 'txz' | 'tzst'
-function format(file: string): RhunFormat {
-  if (file.endsWith('.tgz')) return 'tgz'
-  if (file.endsWith('.txz')) return 'txz'
-  if (file.endsWith('.zip')) return 'zip'
-  if (/\.(?:t?zst|t?zstd)$/.test(file)) return 'tzst'
-  throw new Error('Unsupported Rhun archive format')
-}
 
-function pathsFor(home: string, components: Component[], files: string[]) {
-  return [
-    resolve(home),
-    resolve(files[0]),
-    ...components.flatMap((component, i) => [component, resolve(files[i + 1])])
-  ]
-}
+type Item = { name: string; format: RhunFormat; digest: string }
+type Plan = { driver: Driver; args: string[]; items: Item[] }
 
+// Approve only canonical release endpoints and exact platform/component names.
+// Neither a URL nor a digest from this plan alone is a GitHub attestation.
 function parsePlan(
   json: string,
   tag: string,
   platform: string,
-  components: Component[]
+  components: Component[],
+  compression: Compression
 ) {
   let plan
   try {
@@ -142,90 +130,114 @@ function parsePlan(
   } catch {
     throw new Error('Invalid Rhun install plan')
   }
+  const mismatch = () =>
+    new Error('Rhun signed plan does not match the verified Elide release')
+  const version = tag.replace(/^v/, '')
   if (
     plan?.signed !== true ||
     plan.name !== 'Elide' ||
-    plan.version !== tag.replace(/^v/, '') ||
+    plan.version !== version ||
     `${plan.os}-${plan.arch}` !== platform ||
     plan.add_path !== false ||
     plan.register !== false ||
     plan.telemetry != null ||
+    !Number.isInteger(plan.jobs) ||
+    plan.jobs < 1 ||
+    plan.jobs > 16 ||
     !Array.isArray(plan.components) ||
     plan.components.length !== components.length ||
     components.some((name, i) => plan.components[i]?.name !== name)
   )
-    throw new Error(
-      'Rhun signed plan does not match the verified Elide release'
+    throw mismatch()
+  const items = [plan, ...plan.components].map((item, i): Item => {
+    const prefix = i ? `elide.${components[i - 1]}.` : 'elide.'
+    const name = typeof item.url === 'string' && item.url.split('/').pop()
+    if (
+      !name ||
+      item.archive != null ||
+      (item.url !==
+        `https://dl.elide.dev/artifacts/release/${version}/${name}` &&
+        item.url !==
+          `https://github.com/elide-dev/elide/releases/download/${tag}/${name}`) ||
+      !name.startsWith(prefix + platform + '.') ||
+      typeof item.sha256 !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(item.sha256)
     )
-  return [plan, ...plan.components].map(
-    (item): { format: RhunFormat; digest: string } => {
-      if (
-        !['zip', 'tgz', 'txz', 'tzst'].includes(item.format) ||
-        typeof item.sha256 !== 'string' ||
-        !/^[0-9a-f]{64}$/.test(item.sha256)
-      )
-        throw new Error(
-          'Rhun signed plan does not match the verified Elide release'
-        )
-      return { format: item.format, digest: item.sha256 }
-    }
-  )
+      throw mismatch()
+    const suffix = name.slice(prefix.length + platform.length + 1)
+    const format = /^(tzst|tar\.zst|tar\.zstd|tzstd|zst|zstd)$/.test(suffix)
+      ? 'tzst'
+      : suffix
+    if (
+      !['zip', 'tgz', 'txz', 'tzst'].includes(format) ||
+      item.format !== format ||
+      (compression === 'xz' && format !== 'txz') ||
+      (compression === 'gzip' && format !== 'tgz')
+    )
+      throw mismatch()
+    return { name, format: item.format, digest: item.sha256 }
+  })
+  return { items, jobs: plan.jobs as number }
 }
 
-// Rhun treats a recognized filename suffix as a format override. Extensionless
-// local paths allow it to rank the signed alternatives without fetching them.
-export async function preferredFormats(
-  driver: Driver,
+// Use the identical selection inputs for both phases. A fixed speed avoids
+// a network probe changing component choices between planning and installing.
+export async function planRhun(
+  dir: string,
   tag: string,
   platform: string,
   components: Component[],
-  home: string
-) {
-  const names = ['base', ...components].map(name => join(driver.work, name))
-  // Offline plans assume 100 Mbps. Hosted GitHub release transfers typically
-  // exceed that, so supply a 1 Gbps estimate without an extra network probe.
-  const mode =
-    process.env.RUNNER_ENVIRONMENT === 'github-hosted' ? 'hosted-plan' : 'plan'
-  const json = await invoke(driver, mode, pathsFor(home, components, names))
-  return parsePlan(json, tag, platform, components).map(item => item.format)
+  home: string,
+  compression: Compression
+): Promise<Plan> {
+  const driver = await prepareRhun(dir, tag)
+  const args = [
+    '--install-dir=' + resolve(home),
+    process.env.RUNNER_ENVIRONMENT === 'github-hosted'
+      ? '--mbps=1000'
+      : '--mbps=100',
+    ...(driver.events ? ['--github'] : []),
+    ...components.map(name => '--with-' + name)
+  ]
+  if (compression !== 'auto')
+    args.push('--installer-format=' + (compression === 'gzip' ? 'tgz' : 'txz'))
+  const json = await invoke(driver, 'plan', args)
+  const { items, jobs } = parsePlan(
+    json,
+    tag,
+    platform,
+    components,
+    compression
+  )
+  return {
+    driver,
+    items,
+    args: [...args, '--jobs=' + jobs, '--install-digest=' + items[0].digest]
+  }
 }
 
 export async function installRhun(
-  driver: Driver,
-  tag: string,
-  platform: string,
-  components: Component[],
-  files: Archive[],
-  home: string
+  { driver, args, items }: Plan,
+  digests: Map<string, string>
 ) {
-  const paths = pathsFor(
-    home,
-    components,
-    files.map(f => f.file)
-  )
-  // Re-plan with concrete filenames and check every GitHub attested digest.
-  // Never fetch a URL from the installer or trust an unbound preference.
-  const json = await invoke(driver, 'plan', paths)
-  const items = parsePlan(json, tag, platform, components)
-  if (
-    items.length !== files.length ||
-    items.some(
-      (item, i) =>
-        item.format !== format(files[i].file) || item.digest !== files[i].digest
-    )
-  )
-    throw new Error(
-      'Rhun signed plan does not match the verified Elide release'
-    )
-  recordRhunFormat(format(files[0].file))
+  for (const item of items) {
+    if (!digests.has(item.name))
+      throw new Error(`Missing signed release digest for ${item.name}`)
+    if (digests.get(item.name) !== item.digest)
+      throw new Error(
+        'Rhun signed plan does not match the verified Elide release'
+      )
+  }
+  recordRhunFormat(items[0].format)
   core.info(
-    `🧳 Rhun ${driver.events ? '0.8' : '0.7'} installer signature and release plan verified`
+    `🔏 GitHub release and Rhun ${driver.events ? '0.8' : '0.7'} installer plan verified`
   )
-  await withSpan('extract', async () => {
+  core.info(`⬇️  ${items.map(item => item.name).join(' + ')}`)
+  await withSpan('rhun', async () => {
     const output = await invoke(
       driver,
       driver.events ? 'events' : 'install',
-      paths
+      args
     )
     if (driver.events) recordRhunEvents(output)
   })

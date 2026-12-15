@@ -5,7 +5,7 @@ import { join } from 'node:path'
 export function rhunCommand(
   phase: string,
   work: string,
-  paths: string[]
+  options: string[]
 ): string[] {
   if (phase === 'verify') {
     return [join(work, 'rhun.exe'), '--verify', 'release.gpg', 'installer.exe']
@@ -16,18 +16,9 @@ export function rhunCommand(
     '--no-banner',
     '--no-path',
     '--no-telemetry',
-    '--install-dir=' + paths[0],
-    '--archive',
-    paths[1]
+    ...options
   ]
-  for (let i = 2; i < paths.length; i += 2) {
-    args.push('--with-' + paths[i] + '=' + paths[i + 1])
-  }
   if (phase === 'events') args.push('--events=jsonl')
-  if (phase === 'hosted-plan') args.push('--mbps=1000')
-  if (phase === 'plan' || phase === 'hosted-plan') {
-    args.push('--plan')
-    args.push('--json')
-  }
+  if (phase === 'plan') args.push('--plan', '--json')
   return args
 }

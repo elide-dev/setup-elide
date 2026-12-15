@@ -842,8 +842,13 @@ echo '${signed()}'
     const rhun = optionsFor({ ...options, installer: undefined })
     const zip = 'elide.linux-amd64.zip'
     const overlay = 'elide.python.linux-amd64.zip'
+    const cdn = 'https://dl.elide.dev/artifacts/release/1.6.4/'
+    const github =
+      'https://github.com/elide-dev/elide/releases/download/v1.6.4/'
     const plan = {
       signed: true,
+      jobs: 4,
+      url: cdn + zip,
       name: 'Elide',
       version: '1.6.4',
       os: 'linux',
@@ -853,7 +858,14 @@ echo '${signed()}'
       telemetry: null,
       format: 'zip',
       sha256: digestOf(zip),
-      components: [{ name: 'python', format: 'zip', sha256: digestOf(overlay) }]
+      components: [
+        {
+          name: 'python',
+          url: github + overlay,
+          format: 'zip',
+          sha256: digestOf(overlay)
+        }
+      ]
     }
     let builder: string, json: string, signedInstaller: boolean, legacy: boolean
     beforeEach(async () => {
@@ -883,24 +895,26 @@ test "$1 $2 $3 $4" = "--noninteractive --no-banner --no-path --no-telemetry"
 test "$INSTALLER_TELEMETRY" = 0
 test -z "\${GITHUB_TOKEN-}\${GITHUB_OUTPUT-}"
 home=\${5#--install-dir=}
-test "$6" = --archive
-if [ "$#" -eq 11 ]; then
-  test "$9" = --mbps=1000
-  test "\${10}" = --plan
+case "$6" in --mbps=100|--mbps=1000) ;; *) exit 1 ;; esac
+shift 6
+${legacy ? '' : 'test "$1" = --github; shift'}
+test "$1" = --with-python
+shift
+if [ "$1" = --plan ]; then
+  test "$2" = --json
+  test ! -e "$HOME/planned"
+  touch "$HOME/planned"
   echo '${json}'
   exit
 fi
-if [ "$#" -eq 10 ]; then
-  test "$9" = --plan
-  echo '${json}'
-  exit
-fi
-test -f "$7"
-test -f "\${8#--with-python=}"
+test -e "$HOME/planned"
+test "$1" = --jobs=4
+test "$2" = --install-digest=${JSON.parse(json.startsWith('{') ? json : '{}').sha256}
 ${
   legacy
-    ? 'test "$#" = 8'
-    : `test "$9" = --events=jsonl
+    ? 'test "$#" = 2'
+    : `test "$#" = 3
+test "$3" = --events=jsonl
 echo '{"v":1,"event":"result","elapsed_ms":24,"ok":true}'`
 }
 mkdir -p "$home/bin" "$home/conf/components"
@@ -918,30 +932,19 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
         return file
       })
     })
-    it('maps Rhun choices to exact GitHub names and never guesses another format', () => {
-      for (const ext of ['tzst', 'tar.zst', 'tar.zstd', 'zst']) {
-        const base = zip.replace(/zip$/, ext)
-        const python = overlay.replace(/zip$/, ext)
-        const version = {
-          tag_name: tag,
-          userProvided: true,
-          assets: [zip, overlay, base, python].map(name => ({
-            name,
-            url: name
-          }))
-        }
-        expect(
-          selectArchives(rhun, version, ['tzst', 'zip']).map(a => a.name)
-        ).toEqual([base, overlay])
-        expect(
-          selectArchives(rhun, version, ['zip', 'tzst']).map(a => a.name)
-        ).toEqual([zip, python])
-        expect(() => selectArchives(rhun, version, ['txz', 'tzst'])).toThrow(
-          'No Elide archive'
+    for (const url of [
+      'https://attacker.invalid/' + zip,
+      github.replace('v1.6.4', 'v1.6.3') + zip,
+      cdn + 'elide.linux-arm64.zip',
+      cdn + 'elide.linux-amd64.txz',
+      cdn + 'nested/' + zip
+    ])
+      it('rejects a plan for ' + url, async () => {
+        json = JSON.stringify({ ...plan, url })
+        await expect(downloadRelease(rhun)).rejects.toThrow(
+          'signed plan does not match'
         )
-        expect(() => selectArchives(rhun, version)).toThrow('Missing Rhun')
-      }
-    })
+      })
     it('uses the signed plan for mixed formats before downloading either archive', async () => {
       const runtime = zip.replace(/zip$/, 'tgz')
       const py = overlay.replace(/zip$/, 'txz')
@@ -965,14 +968,20 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
       )
       json = JSON.stringify({
         ...plan,
+        url: cdn + runtime,
         format: 'tgz',
         sha256: digestOf(runtime),
-        components: [{ name: 'python', format: 'txz', sha256: digestOf(py) }]
+        components: [
+          {
+            name: 'python',
+            url: github + py,
+            format: 'txz',
+            sha256: digestOf(py)
+          }
+        ]
       })
       expect((await downloadRelease(rhun)).verified).toBe(true)
-      expect(downloadToolMock.mock.calls.map(call => call[0]).slice(2)).toEqual(
-        ['https://example.org/' + runtime, 'https://example.org/' + py]
-      )
+      expect(downloadToolMock).toHaveBeenCalledTimes(2)
     })
     it('rejects a missing GitHub subject before asking Rhun to install', async () => {
       await writeFile(join(root, 'gh'), `#!/bin/sh\necho '${signed()}'\n`)
@@ -988,7 +997,7 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
         verified: true,
         native: true
       })
-      expect(downloadToolMock).toHaveBeenCalledTimes(4)
+      expect(downloadToolMock).toHaveBeenCalledTimes(2)
       expect(downloadToolMock).toHaveBeenCalledWith(
         'https://dl.elide.dev/artifacts/release/1.6.4/installer/installer.exe',
         expect.any(String)
@@ -996,13 +1005,15 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
       expect(extractZipMock).not.toHaveBeenCalled()
       expect(cachedRelease(options, tag, true)).toBeUndefined()
       expect((await downloadRelease(rhun)).cached).toBe(true)
-      expect(downloadToolMock).toHaveBeenCalledTimes(4)
+      expect(downloadToolMock).toHaveBeenCalledTimes(2)
     })
     it('asks the legacy installer to select formats before downloading', async () => {
       legacy = true
       builder = oldBuilder
       json = JSON.stringify({ ...plan, format: 'txz' })
-      await expect(downloadRelease(rhun)).rejects.toThrow('No Elide archive')
+      await expect(downloadRelease(rhun)).rejects.toThrow(
+        'signed plan does not match'
+      )
       expect(downloadToolMock).toHaveBeenCalledTimes(3)
     })
     it('chooses the legacy builder for the same tag before backfill', async () => {
@@ -1013,7 +1024,7 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
         'https://example.org/legacy/rhun.exe',
         expect.any(String)
       )
-      expect(downloadToolMock).toHaveBeenCalledTimes(5)
+      expect(downloadToolMock).toHaveBeenCalledTimes(3)
     })
     it('checks the legacy pin independently of the current one', async () => {
       legacy = true
@@ -1046,6 +1057,8 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
       register: true,
       telemetry: 'enabled',
       format: 'unknown',
+      jobs: 0,
+      archive: 'offline',
       sha256: digestOf('different'),
       components: [{ ...plan.components[0], sha256: 'wrong' }]
     })) {

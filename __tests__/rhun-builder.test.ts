@@ -68,7 +68,7 @@ for (const format of ['zip', 'tzst', 'tgz', 'txz'])
           ['base', 'python'].map(async name => {
             const file = join(root, name + '.' + format)
             const digest = await sha256(file)
-            const row = `linux amd64 base default glibc>=2.17 ${format} ${(await stat(file)).size} ${digest} https://example.org/${name}.${format}`
+            const row = `linux amd64 base default glibc>=2.17 ${format} ${(await stat(file)).size} ${digest} https://dl.elide.dev/artifacts/release/1.6.4/elide.${name === 'base' ? '' : 'python.'}linux-amd64.${format}`
             return { file, digest, row }
           })
         )
@@ -134,30 +134,39 @@ component python ${files[1].row}
             return dest
           }
         }))
-        const { prepareRhun, installRhun, preferredFormats } = await import(
-          '../src/rhun'
-        )
-        const driver = await prepareRhun(root, 'v1.6.4')
-        expect(driver.helper).toBeTruthy()
-        expect(driver.events).toBe(true)
+        const { planRhun, installRhun } = await import('../src/rhun')
         const home = join(root, 'output')
-        expect(
-          await preferredFormats(
-            driver,
-            'v1.6.4',
-            'linux-amd64',
-            ['python'],
-            home
-          )
-        ).toEqual([format, format])
-        await installRhun(
-          driver,
+        const plan = await planRhun(
+          root,
           'v1.6.4',
           'linux-amd64',
           ['python'],
-          files,
-          home
+          home,
+          'auto'
         )
+        expect(plan.driver.helper).toBeTruthy()
+        expect(plan.driver.events).toBe(true)
+        expect(plan.items.map(i => i.format)).toEqual([format, format])
+        expect(plan.args).toContain('--github')
+        expect(plan.args).toContain('--with-python')
+        expect(plan.args).toContain('--install-digest=' + files[0].digest)
+        const digests = new Map(
+          plan.items.map((item, i) => [item.name, files[i].digest])
+        )
+        // Offline fixture only. Route the signed plan to the same bytes on
+        // disk. CI's action matrix exercises real online transport.
+        const offline = (dest: string) => ({
+          ...plan,
+          args: [
+            '--install-dir=' + dest,
+            ...plan.args
+              .slice(1)
+              .filter(a => a !== '--with-python' && a !== '--github'),
+            '--archive=' + files[0].file,
+            '--with-python=' + files[1].file
+          ]
+        })
+        await installRhun(offline(home), digests)
         expect(await readFile(join(home, 'bin/elide'), 'utf8')).toBe('fixture')
         expect(
           await readFile(join(home, 'conf/components/python'), 'utf8')
@@ -169,9 +178,9 @@ component python ${files[1].row}
         bytes[0] ^= 1
         await writeFile(files[1].file, bytes)
         const bad = join(root, 'tampered')
-        await expect(
-          installRhun(driver, 'v1.6.4', 'linux-amd64', ['python'], files, bad)
-        ).rejects.toThrow('installation failed')
+        await expect(installRhun(offline(bad), digests)).rejects.toThrow(
+          'installation failed'
+        )
         await expect(stat(bad)).rejects.toThrow()
       } finally {
         try {

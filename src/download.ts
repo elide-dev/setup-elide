@@ -87,8 +87,7 @@ async function* ranges(
 export async function downloadAsset(
   url: string,
   file: string,
-  size: number | undefined,
-  verifyWith: 'action' | 'rhun'
+  size: number | undefined
 ) {
   size ??= 0
   const ranged = Number.isSafeInteger(size) && size >= block * concurrency
@@ -106,10 +105,6 @@ export async function downloadAsset(
     }
     const source = partial ? ranges(http, asset.url, message, size) : message
     const output = createWriteStream(file, { flags: 'wx', mode: 0o600 })
-    if (verifyWith === 'rhun') {
-      await pipeline(source, output)
-      return
-    }
     const hash = createHash('sha256')
     await pipeline(
       source,

@@ -197,6 +197,8 @@ describe('PostHog and OpenTelemetry', () => {
     const output = [
       op,
       { ...op, component: 'python', duration_ms: 5 },
+      { ...op, phase: 'download', duration_ms: 7 },
+      { ...op, phase: 'download', component: 'python', duration_ms: 10 },
       { ...op, phase: 'verify', duration_ms: 16 },
       { ...op, component: 'private-token' },
       { ...op, event: 'result' }
@@ -205,7 +207,7 @@ describe('PostHog and OpenTelemetry', () => {
       .join('\n')
     initTelemetry(false, opts)
     recordRhunEvents(output)
-    expect(stepTimings().size).toBe(2)
+    expect(stepTimings().size).toBe(4)
     expect(stepTimings().get('rhun.python.extract')).toBe(5)
     expect(calls).toHaveLength(0)
     initTelemetry(true, { ...opts, installer: 'v2' }, Date.now() - 100)
@@ -213,6 +215,10 @@ describe('PostHog and OpenTelemetry', () => {
     await flushTelemetry()
     expect(posthogEvent().properties).toMatchObject({
       rhun_base_extract_ms: 12,
+      download_ms: 10,
+      extract_ms: 17,
+      rhun_base_download_ms: 7,
+      rhun_python_download_ms: 10,
       rhun_python_extract_ms: 5
     })
     for (const call of calls)

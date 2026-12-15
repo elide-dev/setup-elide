@@ -27,7 +27,7 @@ async function isolated(test: (work: string) => Promise<void>) {
 }
 
 describe('release transfers', () => {
-  it('streams parallel ranges in order and delegates v2 hashing to Rhun', async () => {
+  it('hashes parallel ranges in file order for verified v1 recovery', async () => {
     await isolated(async work => {
       const block = 16 * 1024 * 1024
       const size = 4 * block + 7
@@ -51,9 +51,7 @@ describe('release transfers', () => {
       })
       try {
         const file = join(work, 'asset')
-        expect(
-          await downloadAsset(server.url.href, file, size, 'rhun')
-        ).toBeUndefined()
+        const digest = await downloadAsset(server.url.href, file, size)
         expect(seen.sort((a, b) => a - b)).toEqual([
           0,
           block,
@@ -64,11 +62,12 @@ describe('release transfers', () => {
         const expected = createHash('sha256')
         for (let i = 0; i < 5; i++)
           expected.update(Buffer.alloc(i === 4 ? 7 : block, i))
+        expect(digest).toBe(expected.digest('hex'))
         expect(
           createHash('sha256')
             .update(await readFile(file))
             .digest('hex')
-        ).toBe(expected.digest('hex'))
+        ).toBe(digest)
       } finally {
         server.stop(true)
       }
@@ -95,7 +94,7 @@ describe('release transfers', () => {
       try {
         for (const path of ['wrong', 'short'])
           await expect(
-            downloadAsset(server.url + path, join(work, path), size, 'action')
+            downloadAsset(server.url + path, join(work, path), size)
           ).rejects.toThrow('range')
       } finally {
         server.stop(true)
@@ -115,17 +114,12 @@ describe('release transfers', () => {
       })
       try {
         const file = join(work, 'asset')
-        expect(
-          await downloadAsset(server.url + 'asset', file, undefined, 'action')
-        ).toBe(createHash('sha256').update(bytes).digest('hex'))
+        expect(await downloadAsset(server.url + 'asset', file, undefined)).toBe(
+          createHash('sha256').update(bytes).digest('hex')
+        )
         expect(await readFile(file)).toEqual(bytes)
         await expect(
-          downloadAsset(
-            server.url + 'missing',
-            join(work, 'bad'),
-            undefined,
-            'action'
-          )
+          downloadAsset(server.url + 'missing', join(work, 'bad'), undefined)
         ).rejects.toThrow('404')
         expect(existsSync(join(work, 'bad'))).toBe(false)
       } finally {
@@ -163,17 +157,23 @@ printf '%s\\n' "$0" "$@"
             { mode: 0o700 }
           )
         }
-        const base = [join(root, 'runtime $(false)'), join(root, 'elide.zip')]
-        for (const mode of [
-          'verify',
-          'plan',
-          'hosted-plan',
-          'install',
-          'events'
-        ]) {
+        const base = [
+          '--install-dir=' + join(root, 'runtime $(false)'),
+          '--mbps=1000',
+          '--github'
+        ]
+        for (const mode of ['verify', 'plan', 'install', 'events']) {
           for (const paths of mode === 'verify'
             ? [[]]
-            : [base, [...base, 'python', join(root, 'python.zip')]]) {
+            : [
+                base,
+                [
+                  ...base,
+                  '--with-python',
+                  '--jobs=4',
+                  '--install-digest=' + 'a'.repeat(64)
+                ]
+              ]) {
             const actual = execFileSync(driver, [mode, work, ...paths], {
               encoding: 'utf8'
             })

@@ -8,12 +8,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { checkDigest, sha256, verifyRelease } from './attestation'
-import {
-  installRhun,
-  prepareRhun,
-  preferredFormats,
-  type RhunFormat
-} from './rhun'
+import { installRhun, planRhun } from './rhun'
 import { downloadAsset } from './download'
 import { extractNative } from './native'
 import { extractTar } from './extract'
@@ -33,32 +28,19 @@ export function platform(options: Options) {
   return `${os}-${arch}`
 }
 
-const extensionsByFormat: Record<RhunFormat, string[]> = {
-  tzst: ['tzst', 'tar.zst', 'tar.zstd', 'tzstd', 'zst', 'zstd'],
-  tgz: ['tgz'],
-  txz: ['txz'],
-  zip: ['zip']
-}
-
+// Direct downloads are only used by v1, including verified recovery.
 export function selectArchives(
   options: Options,
-  version: ElideVersionInfo,
-  formats?: RhunFormat[]
+  version: ElideVersionInfo
 ): ReleaseAsset[] {
-  return ['', ...options.components].map((component, i) => {
+  const extensions =
+    options.os === 'windows'
+      ? ['zip']
+      : options.compression === 'xz'
+        ? ['txz', 'tgz']
+        : ['tgz', 'txz']
+  return ['', ...options.components].map(component => {
     const prefix = component ? `elide.${component}` : 'elide'
-    // Only the verified installer chooses v2 auto formats. v1 keeps its
-    // existing per-component fallback and uses host decoders.
-    const planned = formats?.[i]
-    if (options.installer === 'v2' && !planned)
-      throw new Error('Missing Rhun archive selection')
-    const extensions = planned
-      ? extensionsByFormat[planned]
-      : options.os === 'windows'
-        ? ['zip']
-        : options.compression === 'xz'
-          ? ['txz', 'tgz']
-          : ['tgz', 'txz']
     for (const ext of extensions) {
       const name = `${prefix}.${platform(options)}.${ext}`
       const asset = version.assets?.find(a => a.name === name)
@@ -146,14 +128,11 @@ export function cachedRelease(
 
 async function downloadArchives(
   version: ElideVersionInfo,
-  home: string,
   options: Options,
   verified: boolean,
-  dir: string,
-  selection: ReleaseSelection
+  dir: string
 ) {
   const tag = version.tag_name
-  const rhun = options.installer === 'v2'
   const transfer = async (archive: ReleaseAsset) => {
     const step = archive.name.startsWith('elide.python.')
       ? 'download.python'
@@ -167,12 +146,7 @@ async function downloadArchives(
     ) {
       try {
         const digest = await withSpan(step, () =>
-          downloadAsset(
-            archive.url,
-            dest,
-            archive.size,
-            rhun ? 'rhun' : 'action'
-          )
+          downloadAsset(archive.url, dest, archive.size)
         )
         return { file: dest, name: archive.name, digest }
       } catch {
@@ -186,79 +160,42 @@ async function downloadArchives(
     return {
       file,
       name: archive.name,
-      digest:
-        verified && !rhun
-          ? await withSpan('hash', () => sha256(file))
-          : undefined
+      digest: verified ? await withSpan('hash', () => sha256(file)) : undefined
     }
   }
-  const stage = async () => {
-    const driver = rhun
-      ? await withSpan('bootstrap', () => prepareRhun(dir, tag))
-      : undefined
-    let formats: RhunFormat[] | undefined
-    if (driver) {
-      if (options.compression === 'auto') {
-        formats = await preferredFormats(
-          driver,
-          tag,
-          platform(options),
-          options.components,
-          home
-        )
-      } else {
-        const format = options.compression === 'gzip' ? 'tgz' : 'txz'
-        formats = ['', ...options.components].map(() => format)
-      }
-    }
-    let archives = selectArchives(options, version, formats)
-    if (
-      !driver &&
-      process.platform === 'linux' &&
-      archives.some(a => a.name.endsWith('.txz')) &&
-      !(await which('xz'))
-    ) {
-      archives = selectArchives({ ...options, compression: 'gzip' }, version)
-      if (archives.some(a => a.name.endsWith('.txz')))
-        throw new Error(
-          'This release requires xz. Install xz-utils on the runner.'
-        )
-      core.info('xz is unavailable on this runner. Using gzip instead.')
-    }
-    core.info(`⬇️  ${archives.map(a => a.name).join(' + ')} · ${tag}`)
-    const downloadsDone = await Promise.allSettled(archives.map(transfer))
-    return { driver, downloadsDone }
+  let archives = selectArchives(options, version)
+  if (
+    process.platform === 'linux' &&
+    archives.some(a => a.name.endsWith('.txz')) &&
+    !(await which('xz'))
+  ) {
+    archives = selectArchives({ ...options, compression: 'gzip' }, version)
+    if (archives.some(a => a.name.endsWith('.txz')))
+      throw new Error(
+        'This release requires xz. Install xz-utils on the runner.'
+      )
+    core.info('xz is unavailable on this runner. Using gzip instead.')
   }
-  // Wait for all writes before cleaning up, even if a transfer or verification fails.
-  const results = await Promise.allSettled([
-    verified
-      ? selection.attestation?.tag === tag
-        ? selection.attestation.digests
-        : withSpan('attestation', () =>
-            verifyRelease(tag, options.token, options.verifier)
-          )
-      : undefined,
-    stage()
-  ] as const)
-  const [attestation, staging] = results
-  if (attestation.status === 'rejected') throw attestation.reason
-  // Reuse only successful proof for this tag. Hash every new download independently.
-  const digests = attestation.value
-  if (digests) selection.attestation = { tag, digests }
-  if (staging.status === 'rejected') throw staging.reason
-  const { driver, downloadsDone } = staging.value
-  const files = downloadsDone.map(result => {
+  core.info(`⬇️  ${archives.map(a => a.name).join(' + ')} · ${tag}`)
+
+  const results = await Promise.allSettled(archives.map(transfer))
+  return results.map(result => {
     if (result.status === 'rejected') throw result.reason
-    const { name, digest } = result.value
-    // Rhun verifies the staged bytes against its signed plan before unpacking
-    // each asset. Bind that plan to GitHub's exact named subjects first.
-    const expected = digests?.get(name)
-    if (verified && !expected)
-      throw new Error(`Missing signed release digest for ${name}`)
-    if (digests && !rhun) checkDigest(digests, name, digest ?? '')
-    return { ...result.value, digest: expected ?? '' }
+    return result.value
   })
-  return { files, rhun: driver }
+}
+
+async function attestation(
+  tag: string,
+  options: Options,
+  selection: ReleaseSelection
+) {
+  if (selection.attestation?.tag === tag) return selection.attestation.digests
+  const digests = await withSpan('attestation', () =>
+    verifyRelease(tag, options.token, options.verifier)
+  )
+  selection.attestation = { tag, digests }
+  return digests
 }
 
 export async function installArchives(
@@ -284,33 +221,43 @@ export async function installArchives(
         'Set install_path to an empty directory for release archives'
       )
     }
-    const { files, rhun } = await downloadArchives(
-      version,
-      home,
-      options,
-      verified,
-      work,
-      selection
-    )
-    if (verified)
-      core.info(
-        rhun
-          ? '🔏 GitHub release attestation verified'
-          : '🔏 GitHub release attestation and SHA-256 digests verified'
-      )
+
     let native = false
-    if (rhun) {
-      await installRhun(
-        rhun,
-        tag,
-        platform(options),
-        options.components,
-        files,
-        home
-      )
-      native = !!rhun.helper
-      await rm(rhun.work, { recursive: true, force: true })
+    // Wait for all operations before cleaning up the private work directory.
+    // Rhun receives neither credentials nor an unverified download path.
+    if (options.installer === 'v2') {
+      const [proof, planned] = await Promise.allSettled([
+        attestation(tag, options, selection),
+        withSpan('bootstrap', () =>
+          planRhun(
+            work,
+            tag,
+            platform(options),
+            options.components,
+            home,
+            options.compression
+          )
+        )
+      ])
+      if (proof.status === 'rejected') throw proof.reason
+      if (planned.status === 'rejected') throw planned.reason
+      const plan = planned.value
+      await installRhun(plan, proof.value)
+      native = !!plan.driver.helper
+      await rm(plan.driver.work, { recursive: true, force: true })
     } else {
+      const [proof, downloads] = await Promise.allSettled([
+        verified ? attestation(tag, options, selection) : undefined,
+        downloadArchives(version, options, verified, work)
+      ])
+      if (proof.status === 'rejected') throw proof.reason
+      if (downloads.status === 'rejected') throw downloads.reason
+      const files = downloads.value
+      if (proof.value) {
+        for (const { name, digest } of files)
+          checkDigest(proof.value, name, digest ?? '')
+        core.info('🔏 GitHub release attestation and SHA-256 digests verified')
+      }
       for (const { file, name } of files) {
         if (
           verified &&
@@ -324,8 +271,8 @@ export async function installArchives(
         }
         await unpack(file, home, name.split('.').pop()!)
       }
+      for (const { file } of files) await rm(file)
     }
-    for (const { file } of files) await rm(file)
     const result = installed(options, version, home, verified, false)
     if (!existsSync(result.elidePath))
       throw new Error('Elide binary missing from archive')
