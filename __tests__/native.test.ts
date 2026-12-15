@@ -159,33 +159,24 @@ printf '%s\\n' "$0" "$@"
         }
         const base = [
           '--install-dir=' + join(root, 'runtime $(false)'),
-          '--mbps=1000',
-          '--github'
+          '--expect-release=elide-dev/elide@v1.6.4',
+          '--allow-origin=https://dl.elide.dev',
+          '--mbps=1000'
         ]
-        for (const mode of ['verify', 'plan', 'install', 'events']) {
-          for (const paths of mode === 'verify'
-            ? [[]]
-            : [
-                base,
-                [
-                  ...base,
-                  '--with-python',
-                  '--jobs=4',
-                  '--install-digest=' + 'a'.repeat(64)
-                ]
-              ]) {
-            const actual = execFileSync(driver, [mode, work, ...paths], {
-              encoding: 'utf8'
-            })
-            expect(actual.trim().split('\n')).toEqual(
-              rhunCommand(mode, work, paths)
-            )
-          }
+        for (const paths of [
+          base,
+          [...base, '--with-python', '--release-bundle=release.json.bundle']
+        ]) {
+          const actual = execFileSync(driver, ['run', work, ...paths], {
+            encoding: 'utf8'
+          })
+          expect(actual.trim().split('\n')).toEqual(rhunCommand(work, paths))
         }
         for (const paths of [
-          ['other', work],
-          ['install', work, 'rel', '/archive'],
-          ['plan', work, ...base, 'python']
+          ['plan', work, ...base],
+          ['run', work, '--install-dir=rel', base[1]],
+          ['run', work, base[0], '--github'],
+          ['run', work, ...base, 'python']
         ]) {
           expect(() => execFileSync(driver, paths)).toThrow()
         }

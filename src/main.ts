@@ -118,6 +118,9 @@ function timingRows() {
     ['rhun.python.verify', 'Python archive verification'],
     ['rhun.python.extract', 'Python unpack'],
     ['rhun.python.overlay', 'Python overlay'],
+    ['rhun.stage', 'Stage files'],
+    ['rhun.publish', 'Publish install'],
+    ['rhun.cleanup', 'Cleanup'],
     ['verify', 'Version check']
   ]
   const times = stepTimings()

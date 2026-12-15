@@ -1,25 +1,16 @@
 // CI runs this separately from the offline suite with a pinned builder.
 // A disposable publisher signs tiny test archives while Elide backfills.
-import { expect, it, mock } from 'bun:test'
+import { expect, it } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import {
-  copyFile,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  stat,
-  writeFile
-} from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { sha256 } from '../src/attestation'
-import { stepTimings } from '../src/telemetry'
 
 const builder = process.env.TEST_RHUN_BUILDER
 for (const format of ['zip', 'tzst', 'tgz', 'txz'])
   it.skipIf(!builder)(
-    `verifies and installs a signed Rhun 0.8 ${format} runtime and Python overlay`,
+    `verifies and installs a signed Rhun 0.9 ${format} runtime and Python overlay`,
     async () => {
       const pin = await Bun.file(
         join(import.meta.dirname, '../src/rhun-trust.json')
@@ -122,65 +113,62 @@ component python ${files[1].row}
           'elide.run.sig',
           'installer.exe'
         )
-        mock.module('../src/rhun-trust.json', () => ({
-          default: { ...pin, publicKey: key.toString('base64') }
-        }))
-        mock.module('@actions/tool-cache', () => ({
-          downloadTool: async (url: string, dest: string) => {
-            await copyFile(
-              url === pin.builder ? builder! : join(root, 'installer.exe'),
-              dest
-            )
-            return dest
-          }
-        }))
-        const { planRhun, installRhun } = await import('../src/rhun')
         const home = join(root, 'output')
-        const plan = await planRhun(
-          root,
-          'v1.6.4',
-          'linux-amd64',
-          ['python'],
-          home,
-          'auto'
-        )
-        expect(plan.driver.helper).toBeTruthy()
-        expect(plan.driver.events).toBe(true)
-        expect(plan.items.map(i => i.format)).toEqual([format, format])
-        expect(plan.args).toContain('--github')
-        expect(plan.args).toContain('--with-python')
-        expect(plan.args).toContain('--install-digest=' + files[0].digest)
-        const digests = new Map(
-          plan.items.map((item, i) => [item.name, files[i].digest])
-        )
-        // Offline fixture only. Route the signed plan to the same bytes on
-        // disk. CI's action matrix exercises real online transport.
-        const offline = (dest: string) => ({
-          ...plan,
-          args: [
-            '--install-dir=' + dest,
-            ...plan.args
-              .slice(1)
-              .filter(a => a !== '--with-python' && a !== '--github'),
+        // These local fixture archives have no GitHub release. Exercise the
+        // builder directly with a complete set of independent digest pins.
+        const offline = (dest: string, ...extra: string[]) =>
+          run(
+            '/bin/sh',
+            builder!,
+            '--run',
+            'public.gpg',
+            'installer.exe',
+            '--trusted-stages',
+            '0.7,0.8,current',
+            '--current-policy',
+            '--',
+            '--strict-ci',
+            '--events=jsonl-v2',
             '--archive=' + files[0].file,
-            '--with-python=' + files[1].file
-          ]
+            '--with-python=' + files[1].file,
+            '--install-dir=' + dest,
+            '--install-digest=' + files[0].digest,
+            '--component-digest=python:sha256:' + files[1].digest,
+            ...extra
+          )
+        const rejected = join(root, 'unverified')
+        expect(() =>
+          offline(
+            rejected,
+            '--expect-release=elide-dev/elide@v1.6.4',
+            '--require-release-attestation'
+          )
+        ).toThrow()
+        await expect(stat(rejected)).rejects.toThrow()
+        const events = offline(home)
+          .toString()
+          .trim()
+          .split('\n')
+          .map(line => JSON.parse(line))
+        expect(
+          events.filter(e => e.event === 'selection').map(e => e.format)
+        ).toEqual([format, format])
+        expect(events.at(-1)).toMatchObject({
+          v: 2,
+          event: 'result',
+          release_verification: 'absent',
+          ok: true
         })
-        await installRhun(offline(home), digests)
         expect(await readFile(join(home, 'bin/elide'), 'utf8')).toBe('fixture')
         expect(
           await readFile(join(home, 'conf/components/python'), 'utf8')
         ).toContain('version=1.6.4')
-        expect(stepTimings().has('rhun.base.extract')).toBe(true)
-        expect(stepTimings().has('rhun.python.overlay')).toBe(true)
-        // Keep both the trusted plan and length intact, changing only the staged bytes.
+        // Keep the signature and length intact, changing only the overlay bytes.
         const bytes = await readFile(files[1].file)
         bytes[0] ^= 1
         await writeFile(files[1].file, bytes)
         const bad = join(root, 'tampered')
-        await expect(installRhun(offline(bad), digests)).rejects.toThrow(
-          'installation failed'
-        )
+        expect(() => offline(bad)).toThrow()
         await expect(stat(bad)).rejects.toThrow()
       } finally {
         try {

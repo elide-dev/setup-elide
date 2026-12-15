@@ -185,7 +185,7 @@ describe('PostHog and OpenTelemetry', () => {
   })
   it('only records bounded Rhun timing fields and keeps raw installer data private', async () => {
     const op = {
-      v: 1,
+      v: 2,
       event: 'complete',
       phase: 'extract',
       component: 'base',
@@ -194,26 +194,54 @@ describe('PostHog and OpenTelemetry', () => {
       duration_ms: 12,
       path: 'private-path'
     }
+    const selection = {
+      ...op,
+      event: 'selection',
+      format: 'tzst',
+      source: 'cdn',
+      jobs: 4,
+      digest_algorithm: 'sha256'
+    }
     const output = [
+      selection,
+      { ...selection, component: 'python', source: 'github', format: 'zip' },
       op,
+      { ...op, phase: 'publish', component: '' },
+      { ...op, phase: 'verify', hash_us: 50 },
       { ...op, component: 'python', duration_ms: 5 },
-      { ...op, phase: 'download', duration_ms: 7 },
+      {
+        ...op,
+        phase: 'download',
+        duration_ms: 7,
+        transfer_mode: 'ranges',
+        range_count: 7,
+        retries: 0
+      },
       { ...op, phase: 'download', component: 'python', duration_ms: 10 },
       { ...op, phase: 'verify', duration_ms: 16 },
       { ...op, component: 'private-token' },
-      { ...op, event: 'result' }
+      { ...op, event: 'result', release_verification: 'verified' }
     ]
       .map(e => JSON.stringify(e))
       .join('\n')
     initTelemetry(false, opts)
-    recordRhunEvents(output)
-    expect(stepTimings().size).toBe(4)
+    recordRhunEvents(output, ['python'])
+    expect(stepTimings().size).toBe(6)
     expect(stepTimings().get('rhun.python.extract')).toBe(5)
     expect(calls).toHaveLength(0)
     initTelemetry(true, { ...opts, installer: 'v2' }, Date.now() - 100)
-    await withSpan('extract', async () => recordRhunEvents(output))
+    await withSpan('rhun', async () => recordRhunEvents(output, ['python']))
     await flushTelemetry()
     expect(posthogEvent().properties).toMatchObject({
+      compression: 'tzst',
+      rhun_base_source: 'cdn',
+      rhun_python_format: 'zip',
+      rhun_python_jobs: 4,
+      rhun_base_transfer_mode: 'ranges',
+      rhun_base_range_count: 7,
+      rhun_base_retries: 0,
+      rhun_base_hash_us: 50,
+      rhun_publish_ms: 12,
       rhun_base_extract_ms: 12,
       download_ms: 10,
       extract_ms: 17,

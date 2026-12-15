@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { checkDigest, sha256, verifyRelease } from './attestation'
-import { installRhun, planRhun } from './rhun'
+import { installRhun, prepareRhun } from './rhun'
 import { downloadAsset } from './download'
 import { extractNative } from './native'
 import { extractTar } from './extract'
@@ -80,7 +80,7 @@ function cachePath(options: Options, tag: string, verified: boolean) {
     options.channel,
     platform(options),
     verified,
-    ...(options.installer === 'v2' ? ['rhun-zip-v1'] : []),
+    ...(options.installer === 'v2' ? ['rhun-strict-ci-v2'] : []),
     ...options.components
   ]
   const digest = createHash('sha256').update(JSON.stringify(key)).digest('hex')
@@ -226,25 +226,12 @@ export async function installArchives(
     // Wait for all operations before cleaning up the private work directory.
     // Rhun receives neither credentials nor an unverified download path.
     if (options.installer === 'v2') {
-      const [proof, planned] = await Promise.allSettled([
-        attestation(tag, options, selection),
-        withSpan('bootstrap', () =>
-          planRhun(
-            work,
-            tag,
-            platform(options),
-            options.components,
-            home,
-            options.compression
-          )
-        )
-      ])
-      if (proof.status === 'rejected') throw proof.reason
-      if (planned.status === 'rejected') throw planned.reason
-      const plan = planned.value
-      await installRhun(plan, proof.value)
-      native = !!plan.driver.helper
-      await rm(plan.driver.work, { recursive: true, force: true })
+      if (options.os !== defaults.os || options.arch !== defaults.arch)
+        throw new Error('Rhun requires the runner platform')
+      const driver = await withSpan('bootstrap', () => prepareRhun(work, tag))
+      await installRhun(driver, tag, options, home)
+      native = !!driver.helper
+      await rm(driver.work, { recursive: true, force: true })
     } else {
       const [proof, downloads] = await Promise.allSettled([
         verified ? attestation(tag, options, selection) : undefined,

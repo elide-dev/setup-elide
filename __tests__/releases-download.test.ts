@@ -76,22 +76,41 @@ const testBuilder = `#!/bin/sh
 set -eu
 test -x "$0"
 test ! -x installer.exe
-test "$*" = "--verify release.gpg installer.exe"
 test -s release.gpg
+test "$1 $2 $3 $4 $5 $6 $7" = "--run release.gpg installer.exe --trusted-stages 0.7,0.8,current --current-policy --"
+shift 7
+test "$1 $2 $3 $4" = "--strict-ci --require-release-attestation --github --events=jsonl-v2"
+test "$INSTALLER_TELEMETRY" = 0
+test -z "\${GITHUB_TOKEN-}\${GITHUB_OUTPUT-}\${GH_TOKEN-}"
+home=\${5#--install-dir=}
+test "$6" = "--expect-release=elide-dev/elide@v1.6.4"
+shift 6
+test "$1 $2 $3 $4" = "--allow-origin=https://dl.elide.dev --allow-origin=https://github.com --allow-origin=https://release-assets.githubusercontent.com --allow-origin=https://api.github.com"
+case "$5" in --mbps=100|--mbps=1000) ;; *) exit 1 ;; esac
+test "$6" = --with-python
+shift 6
+if grep -q '^# gzip' installer.exe; then
+  test "$1" = --installer-format=tgz
+  shift
+fi
+if grep -q '^@github-release-v1 ' installer.exe; then
+  test ! -e release.json.bundle
+  test "$#" = 0
+else
+  test "$*" = --release-bundle=release.json.bundle
+  grep -q '"dsseEnvelope"' release.json.bundle
+fi
 grep -q '^# signed$' installer.exe
+mkdir "$HOME/invoked"
+mkdir -p "$home/bin" "$home/conf/components"
+touch "$home/bin/elide"
+printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
+grep -v -e '^#' -e '^@' installer.exe
 `
-const oldPrefix = '#!/bin/sh\n# legacy\n'
-const oldBuilder = testBuilder + '# older builder\n'
 mock.module('../src/rhun-trust.json', () => ({
   default: {
     builder: 'https://example.org/rhun.exe',
     sha256: digestOf(testBuilder),
-    legacy: {
-      builder: 'https://example.org/legacy/rhun.exe',
-      sha256: digestOf(oldBuilder),
-      stageBytes: oldPrefix.length,
-      stageSha256: digestOf(oldPrefix)
-    },
     publicKey: Buffer.from('test key').toString('base64')
   }
 }))
@@ -840,177 +859,71 @@ echo '${signed()}'
 
   describe('verified Rhun bootstrap', () => {
     const rhun = optionsFor({ ...options, installer: undefined })
-    const zip = 'elide.linux-amd64.zip'
-    const overlay = 'elide.python.linux-amd64.zip'
-    const cdn = 'https://dl.elide.dev/artifacts/release/1.6.4/'
-    const github =
-      'https://github.com/elide-dev/elide/releases/download/v1.6.4/'
-    const plan = {
-      signed: true,
+    const baseEvent = {
+      v: 2,
+      event: 'selection',
+      component: 'base',
+      format: 'tzst',
+      source: 'cdn',
       jobs: 4,
-      url: cdn + zip,
-      name: 'Elide',
-      version: '1.6.4',
-      os: 'linux',
-      arch: 'amd64',
-      add_path: false,
-      register: false,
-      telemetry: null,
-      format: 'zip',
-      sha256: digestOf(zip),
-      components: [
-        {
-          name: 'python',
-          url: github + overlay,
-          format: 'zip',
-          sha256: digestOf(overlay)
-        }
-      ]
+      digest_algorithm: 'sha256'
     }
-    let builder: string, json: string, signedInstaller: boolean, legacy: boolean
-    beforeEach(async () => {
-      legacy = false
+    const overlayEvent = {
+      ...baseEvent,
+      component: 'python',
+      format: 'txz',
+      source: 'github'
+    }
+    const result = {
+      v: 2,
+      event: 'result',
+      ok: true,
+      release_verification: 'verified',
+      elapsed_ms: 24
+    }
+    const originalFetch = globalThis.fetch
+    const api = jest.fn(async (url: string) => {
+      const sha = '6d9a79f3b56d2415b142745dadd0666ef2bf3f1d'
+      if (url.includes('git/ref/'))
+        return Response.json({ ref: 'refs/tags/' + tag, object: { sha } })
+      return Response.json({
+        attestations: [
+          {
+            initiator: 'github',
+            repository_id: 506113888,
+            bundle: releaseBundle
+          }
+        ]
+      })
+    })
+    let builder: string, header: string, events: unknown[]
+    beforeEach(() => {
+      api.mockClear()
+      globalThis.fetch = api as unknown as typeof fetch
       builder = testBuilder
-      signedInstaller = true
-      json = JSON.stringify(plan)
-      const zipAssets = [zip, overlay].map(name => ({
-        name,
-        browser_download_url: 'https://example.org/' + name
-      }))
-      requestMock.mockResolvedValue({ data: { ...release, assets: zipAssets } })
-      const subject = zipAssets.map(({ name }) => ({
-        name,
-        digest: { sha256: digestOf(name) }
-      }))
-      await writeFile(
-        join(root, 'gh'),
-        `#!/bin/sh\necho '${signed({ ...statement, subject })}'\n`
-      )
+      header = '# signed'
+      events = [baseEvent, overlayEvent, result]
       downloadToolMock.mockImplementation(async (url: string, file: string) => {
-        const name = url.split('/').pop()!
-        const script = `${legacy ? oldPrefix : '#!/bin/sh\n'}${signedInstaller ? '# signed' : '# unsigned'}
-set -eu
-test -x "$0"
-test "$1 $2 $3 $4" = "--noninteractive --no-banner --no-path --no-telemetry"
-test "$INSTALLER_TELEMETRY" = 0
-test -z "\${GITHUB_TOKEN-}\${GITHUB_OUTPUT-}"
-home=\${5#--install-dir=}
-case "$6" in --mbps=100|--mbps=1000) ;; *) exit 1 ;; esac
-shift 6
-${legacy ? '' : 'test "$1" = --github; shift'}
-test "$1" = --with-python
-shift
-if [ "$1" = --plan ]; then
-  test "$2" = --json
-  test ! -e "$HOME/planned"
-  touch "$HOME/planned"
-  echo '${json}'
-  exit
-fi
-test -e "$HOME/planned"
-test "$1" = --jobs=4
-test "$2" = --install-digest=${JSON.parse(json.startsWith('{') ? json : '{}').sha256}
-${
-  legacy
-    ? 'test "$#" = 2'
-    : `test "$#" = 3
-test "$3" = --events=jsonl
-echo '{"v":1,"event":"result","elapsed_ms":24,"ok":true}'`
-}
-mkdir -p "$home/bin" "$home/conf/components"
-touch "$home/bin/elide"
-printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
-`
         await writeFile(
           file,
-          name === 'rhun.exe'
+          url.endsWith('/rhun.exe')
             ? builder
-            : name === 'installer.exe'
-              ? script
-              : name
+            : [header, ...events.map(e => JSON.stringify(e))].join('\n') + '\n'
         )
         return file
       })
     })
-    for (const url of [
-      'https://attacker.invalid/' + zip,
-      github.replace('v1.6.4', 'v1.6.3') + zip,
-      cdn + 'elide.linux-arm64.zip',
-      cdn + 'elide.linux-amd64.txz',
-      cdn + 'nested/' + zip
-    ])
-      it('rejects a plan for ' + url, async () => {
-        json = JSON.stringify({ ...plan, url })
-        await expect(downloadRelease(rhun)).rejects.toThrow(
-          'signed plan does not match'
-        )
-      })
-    it('uses the signed plan for mixed formats before downloading either archive', async () => {
-      const runtime = zip.replace(/zip$/, 'tgz')
-      const py = overlay.replace(/zip$/, 'txz')
-      const names = [zip, overlay, runtime, py]
-      requestMock.mockResolvedValue({
-        data: {
-          ...release,
-          assets: names.map(name => ({
-            name,
-            browser_download_url: 'https://example.org/' + name
-          }))
-        }
-      })
-      const subject = names.map(name => ({
-        name,
-        digest: { sha256: digestOf(name) }
-      }))
-      await writeFile(
-        join(root, 'gh'),
-        `#!/bin/sh\necho '${signed({ ...statement, subject })}'\n`
-      )
-      json = JSON.stringify({
-        ...plan,
-        url: cdn + runtime,
-        format: 'tgz',
-        sha256: digestOf(runtime),
-        components: [
-          {
-            name: 'python',
-            url: github + py,
-            format: 'txz',
-            sha256: digestOf(py)
-          }
-        ]
-      })
-      expect((await downloadRelease(rhun)).verified).toBe(true)
-      expect(downloadToolMock).toHaveBeenCalledTimes(2)
+    afterEach(() => {
+      globalThis.fetch = originalFetch
     })
-    it('keeps authenticated proxy credentials out of the installer', async () => {
-      const proxy = process.env.https_proxy
-      try {
-        process.env.https_proxy = 'https://user:secret@proxy.invalid:8443'
-        await expect(downloadRelease(rhun)).rejects.toThrow(
-          /^Rhun installation failed/
-        )
-        expect(cachedRelease(rhun, tag, true)).toBeUndefined()
-      } finally {
-        if (proxy === undefined) delete process.env.https_proxy
-        else process.env.https_proxy = proxy
-      }
-    })
-    it('rejects a missing GitHub subject before asking Rhun to install', async () => {
-      await writeFile(join(root, 'gh'), `#!/bin/sh\necho '${signed()}'\n`)
-      await expect(downloadRelease(rhun)).rejects.toThrow(
-        'Missing signed release digest'
-      )
-      expect(cachedRelease(rhun, tag, true)).toBeUndefined()
-    })
-    it('authenticates the installer, checks ZIPs and reuses only its own cache', async () => {
+
+    it('uses a single verified invocation for mixed formats and caches only the installed runtime', async () => {
       const first = await downloadRelease(rhun)
       expect(first).toMatchObject({
         cached: false,
         verified: true,
         native: true
       })
-      expect(downloadToolMock).toHaveBeenCalledTimes(2)
       expect(downloadToolMock).toHaveBeenCalledWith(
         'https://dl.elide.dev/artifacts/release/1.6.4/installer/installer.exe',
         expect.any(String)
@@ -1018,71 +931,78 @@ printf 'version=1.6.4\\nplatform=linux-amd64\\n' >"$home/conf/components/python"
       expect(extractZipMock).not.toHaveBeenCalled()
       expect(cachedRelease(options, tag, true)).toBeUndefined()
       expect((await downloadRelease(rhun)).cached).toBe(true)
+      expect(api).toHaveBeenCalledTimes(2)
       expect(downloadToolMock).toHaveBeenCalledTimes(2)
     })
-    it('asks the legacy installer to select formats before downloading', async () => {
-      legacy = true
-      builder = oldBuilder
-      json = JSON.stringify({ ...plan, format: 'txz' })
-      await expect(downloadRelease(rhun)).rejects.toThrow(
-        'signed plan does not match'
-      )
-      expect(downloadToolMock).toHaveBeenCalledTimes(3)
-    })
-    it('chooses the legacy builder for the same tag before backfill', async () => {
-      legacy = true
-      builder = oldBuilder
+    it('leaves embedded release verification to Rhun without fetching a sidecar', async () => {
+      header += '\n@github-release-v1 elide-dev/elide v1.6.4 fixture'
       expect((await downloadRelease(rhun)).verified).toBe(true)
-      expect(downloadToolMock).toHaveBeenCalledWith(
-        'https://example.org/legacy/rhun.exe',
-        expect.any(String)
-      )
-      expect(downloadToolMock).toHaveBeenCalledTimes(3)
+      expect(api).not.toHaveBeenCalled()
     })
-    it('checks the legacy pin independently of the current one', async () => {
-      legacy = true
-      await expect(downloadRelease(rhun)).rejects.toThrow('builder SHA-256')
+    it('sends explicit compression to Rhun', async () => {
+      header += '\n# gzip'
+      events = [
+        { ...baseEvent, format: 'tgz' },
+        { ...overlayEvent, format: 'tgz' },
+        result
+      ]
+      expect(
+        (await downloadRelease({ ...rhun, compression: 'gzip' })).verified
+      ).toBe(true)
+    })
+    it('honors runner proxies by requiring the archive fallback', async () => {
+      const proxy = process.env.https_proxy
+      try {
+        process.env.https_proxy = 'https://user:secret@proxy.invalid:8443'
+        await expect(downloadRelease(rhun)).rejects.toThrow('Proxy requires')
+        expect(downloadToolMock).not.toHaveBeenCalled()
+      } finally {
+        if (proxy === undefined) delete process.env.https_proxy
+        else process.env.https_proxy = proxy
+      }
     })
     it('refuses a modified builder before executing it', async () => {
       builder = 'exit 0'
       await expect(downloadRelease(rhun)).rejects.toThrow('builder SHA-256')
+      expect(api).not.toHaveBeenCalled()
+    })
+    it('rejects installer signature failure', async () => {
+      header = '# unsigned'
+      await expect(downloadRelease(rhun)).rejects.toThrow(
+        'Rhun installation failed'
+      )
       expect(cachedRelease(rhun, tag, true)).toBeUndefined()
     })
-    it('rejects a failed installer signature check', async () => {
-      signedInstaller = false
-      await expect(downloadRelease(rhun)).rejects.toThrow(
-        'signature verification failed'
-      )
-      expect(downloadToolMock).toHaveBeenCalledTimes(2)
-    })
-    it('rejects malformed plan output', async () => {
-      json = '::error::do not echo this'
-      await expect(downloadRelease(rhun)).rejects.toThrow(
-        /^Invalid Rhun install plan$/
-      )
-    })
-    for (const [field, value] of Object.entries({
-      signed: false,
-      name: 'Other',
-      version: '1.2.3',
-      arch: 'arm64',
-      add_path: true,
-      register: true,
-      telemetry: 'enabled',
-      format: 'unknown',
-      jobs: 0,
-      archive: 'offline',
-      sha256: digestOf('different'),
-      components: [{ ...plan.components[0], sha256: 'wrong' }]
-    })) {
-      it('checks the Rhun plan field ' + field, async () => {
-        json = JSON.stringify({ ...plan, [field]: value })
+    for (const [name, invalid] of Object.entries({
+      missing: [baseEvent, result],
+      duplicate: [baseEvent, baseEvent, result],
+      incomplete: [baseEvent, overlayEvent],
+      unverified: [
+        baseEvent,
+        overlayEvent,
+        { ...result, release_verification: 'absent' }
+      ],
+      failed: [baseEvent, overlayEvent, { ...result, ok: false }],
+      malformed: [
+        { ...baseEvent, format: '::error::secret' },
+        overlayEvent,
+        result
+      ],
+      jobs: [{ ...baseEvent, jobs: 0 }, overlayEvent, result],
+      source: [{ ...baseEvent, source: 'private' }, overlayEvent, result],
+      digest: [
+        { ...baseEvent, digest_algorithm: 'unknown' },
+        overlayEvent,
+        result
+      ]
+    }))
+      it('rejects ' + name + ' Rhun results before caching', async () => {
+        events = invalid
         await expect(downloadRelease(rhun)).rejects.toThrow(
-          'signed plan does not match'
+          /^Invalid Rhun installation result$/
         )
         expect(cachedRelease(rhun, tag, true)).toBeUndefined()
       })
-    }
     it('rejects unverified archives and unsupported releases', async () => {
       const { installArchives } = await import('../src/archives')
       const { prepareRhun } = await import('../src/rhun')

@@ -1,4 +1,4 @@
-import type { RhunFormat } from './rhun'
+import type { Component, Compression } from './options'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -127,7 +127,9 @@ export function initTelemetry(
   }
 }
 
-export function recordRhunFormat(format: RhunFormat) {
+export function recordRhunFormat(
+  format: 'zip' | 'store' | 'tgz' | 'txz' | 'tzst'
+) {
   if (current) current.properties.compression = format
 }
 
@@ -232,7 +234,11 @@ export async function flushTelemetry() {
 
 // Rhun reports overlapping operations relative to its own start. Keep only
 // numeric durations and known phase names. Never relay installer stdout.
-export function recordRhunEvents(output: string) {
+export function recordRhunEvents(
+  output: string,
+  components: Component[] = [],
+  compression: Compression = 'auto'
+) {
   const lines = output.trim().split(/\r?\n/)
   const invalid = () => new Error('Invalid Rhun installation result')
   const parse = (line: string) => {
@@ -244,7 +250,8 @@ export function recordRhunEvents(output: string) {
   }
   const result = parse(lines.pop()!)
   if (
-    result?.v !== 1 ||
+    result?.v !== 2 ||
+    result.release_verification !== 'verified' ||
     result.event !== 'result' ||
     result.ok !== true ||
     !Number.isSafeInteger(result.elapsed_ms) ||
@@ -252,16 +259,46 @@ export function recordRhunEvents(output: string) {
     result.elapsed_ms > 300_000
   )
     throw invalid()
+  const events = lines.map(parse)
+  const selected = events.filter(e => e?.event === 'selection')
+  const requested = ['base', ...components]
+  if (requested.length !== selected.length) throw invalid()
+  for (const [i, e] of selected.entries()) {
+    if (
+      e.v !== 2 ||
+      e.component !== requested[i] ||
+      !['zip', 'store', 'tgz', 'txz', 'tzst'].includes(e.format) ||
+      (compression === 'gzip' && e.format !== 'tgz') ||
+      (compression === 'xz' && e.format !== 'txz') ||
+      e.digest_algorithm !== 'sha256' ||
+      !['github', 'cdn'].includes(e.source) ||
+      !Number.isInteger(e.jobs) ||
+      e.jobs < 1 ||
+      e.jobs > 16
+    )
+      throw invalid()
+  }
+  recordRhunFormat(selected[0].format)
+  if (current)
+    for (const e of selected) {
+      const prefix = 'rhun_' + e.component + '_'
+      current.properties[prefix + 'format'] = e.format
+      current.properties[prefix + 'source'] = e.source
+      current.properties[prefix + 'jobs'] = e.jobs
+    }
   const started = Date.now() - result.elapsed_ms
   const seen = new Set<string>()
-  for (const line of lines) {
-    const e = parse(line)
+  for (const e of events) {
     if (
-      e?.v !== 1 ||
+      e?.v !== 2 ||
       e.event !== 'complete' ||
       e.ok !== true ||
-      !['base', 'python'].includes(e.component) ||
-      !['download', 'read', 'verify', 'extract', 'overlay'].includes(e.phase) ||
+      !(e.component === ''
+        ? ['stage', 'publish', 'cleanup'].includes(e.phase)
+        : requested.includes(e.component) &&
+          ['download', 'read', 'verify', 'extract', 'overlay'].includes(
+            e.phase
+          )) ||
       !Number.isSafeInteger(e.duration_ms) ||
       !Number.isSafeInteger(e.elapsed_ms) ||
       e.duration_ms < 0 ||
@@ -269,17 +306,32 @@ export function recordRhunEvents(output: string) {
       e.elapsed_ms > result.elapsed_ms
     )
       continue
-    const name = `rhun.${e.component}.${e.phase}`
+    const name = ['rhun', e.component, e.phase].filter(Boolean).join('.')
     if (seen.has(name)) continue
     seen.add(name)
     timings.set(name, e.duration_ms)
     if (!current) continue
     current.properties[name.replaceAll('.', '_') + '_ms'] = e.duration_ms
-    if (e.phase === 'download')
+    const prefix = 'rhun_' + e.component + '_'
+    if (
+      e.phase === 'verify' &&
+      Number.isSafeInteger(e.hash_us) &&
+      e.hash_us >= 0 &&
+      e.hash_us <= 300_000_000
+    )
+      current.properties[prefix + 'hash_us'] = e.hash_us
+    if (e.phase === 'download') {
+      if (['ranges', 'full'].includes(e.transfer_mode))
+        current.properties[prefix + 'transfer_mode'] = e.transfer_mode
+      for (const field of ['range_count', 'retries']) {
+        if (Number.isInteger(e[field]) && e[field] >= 0 && e[field] <= 1024)
+          current.properties[prefix + field] = e[field]
+      }
       current.properties.download_ms = Math.max(
         Number(current.properties.download_ms ?? 0),
         e.duration_ms
       )
+    }
     if (e.phase === 'extract')
       current.properties.extract_ms =
         Number(current.properties.extract_ms ?? 0) + e.duration_ms
@@ -292,4 +344,8 @@ export function recordRhunEvents(output: string) {
       )
       .end(end)
   }
+  return selected.map(
+    e =>
+      `${e.component === 'base' ? 'Runtime' : 'Python'} · ${e.format} · ${e.source === 'github' ? 'GitHub' : 'CDN'}`
+  )
 }

@@ -38,7 +38,11 @@ function verifiedStatement(raw: unknown) {
 export const repository = 'elide-dev/elide'
 const repositoryId = 506113888
 
-export async function verifyWithApi(tag: string, token?: string) {
+async function lookup(
+  tag: string,
+  token: string | undefined,
+  read: typeof verifiedStatement
+) {
   const signal = AbortSignal.timeout(60000)
   async function get(path: string) {
     const response = await fetch(
@@ -74,7 +78,7 @@ export async function verifyWithApi(tag: string, token?: string) {
   for (const record of data.attestations) {
     if (record.initiator !== 'github' || record.repository_id !== repositoryId)
       continue
-    const statement = verifiedStatement(record.bundle)
+    const statement = read(record.bundle)
     if (statement?.predicate?.tag !== tag) continue
     if (
       match ||
@@ -87,8 +91,29 @@ export async function verifyWithApi(tag: string, token?: string) {
     ) {
       throw new Error('Invalid or ambiguous signed release ref')
     }
-    match = statement
+    match = { statement, bundle: record.bundle }
   }
   if (!match) throw new Error(`No signed GitHub release found for ${tag}`)
   return match
+}
+
+export async function verifyWithApi(tag: string, token?: string) {
+  return (await lookup(tag, token, verifiedStatement)).statement
+}
+
+// Use the decoded payload only to route the raw proof to Rhun. The pinned
+// builder must verify the signature, release identity and all selected assets.
+export async function releaseBundle(
+  tag: string,
+  token?: string
+): Promise<string> {
+  const { bundle } = await lookup(tag, token, raw => {
+    const { content } = bundleFromJSON(raw)
+    if (content.$case !== 'dsseEnvelope')
+      throw new Error('Unexpected GitHub release bundle')
+    return JSON.parse(
+      Buffer.from(content.dsseEnvelope.payload).toString('utf8')
+    )
+  })
+  return JSON.stringify(bundle)
 }

@@ -1,24 +1,20 @@
 import { join } from 'node:path'
 
-// Portable invocation. The native parity test checks each phase. Build an
-// argv vector, never a shell command. Only the planning flags may differ.
-export function rhunCommand(
-  phase: string,
-  work: string,
-  options: string[]
-): string[] {
-  if (phase === 'verify') {
-    return [join(work, 'rhun.exe'), '--verify', 'release.gpg', 'installer.exe']
-  }
-  const args = [
-    join(work, 'installer.exe'),
-    '--noninteractive',
-    '--no-banner',
-    '--no-path',
-    '--no-telemetry',
+// Keep the portable argument vector in sync with native/unpack.ts.
+export function rhunCommand(work: string, options: string[]): string[] {
+  return [
+    join(work, 'rhun.exe'),
+    '--run',
+    'release.gpg',
+    'installer.exe',
+    '--trusted-stages',
+    '0.7,0.8,current',
+    '--current-policy',
+    '--',
+    '--strict-ci',
+    '--require-release-attestation',
+    '--github',
+    '--events=jsonl-v2',
     ...options
   ]
-  if (phase === 'events') args.push('--events=jsonl')
-  if (phase === 'plan') args.push('--plan', '--json')
-  return args
 }

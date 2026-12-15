@@ -32,7 +32,7 @@ inputs:
     default: 'auto'
 
   verifier:
-    description: 'Release verifier (auto prefers gh, api uses the built-in Sigstore verifier)'
+    description: 'Verifier for v1 and automatic fallback (auto prefers gh, api uses the built-in Sigstore verifier). Rhun verifies releases directly.'
     required: false
     default: 'auto'
 
