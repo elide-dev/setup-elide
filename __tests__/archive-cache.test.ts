@@ -188,6 +188,64 @@ describe('cross-job archive cache', () => {
     expect(await readdir(root)).toEqual([])
   })
 
+  it('rejects unexpected cache service and storage origins before sending data', async () => {
+    process.env.ACTIONS_RESULTS_URL = 'https://example.invalid/'
+    expect(await withArchiveCache(options, tag, root, async dir => !!dir)).toBe(
+      false
+    )
+    expect(requests).toEqual([])
+    process.env.ACTIONS_RESULTS_URL = env.ACTIONS_RESULTS_URL
+    let calls = 0
+    globalThis.fetch = (async (_url: URL, init: RequestInit) => {
+      calls++
+      const { key } = JSON.parse(String(init.body))
+      return Response.json({
+        ok: true,
+        matched_key: key,
+        signed_download_url: 'https://example.invalid/'
+      })
+    }) as unknown as typeof fetch
+    expect(await withArchiveCache(options, tag, root, async dir => !!dir)).toBe(
+      false
+    )
+    expect(calls).toBe(1)
+  })
+
+  it('discards incomplete restores if the storage server ignores a range', async () => {
+    await seed()
+    const serve = globalThis.fetch
+    let ignored = false
+    globalThis.fetch = (async (url: URL, init: RequestInit) => {
+      if (new Headers(init.headers).get('Range')?.startsWith('bytes=64-')) {
+        ignored = true
+        return new Response('entire blob', { status: 200 })
+      }
+      return serve(url, init)
+    }) as unknown as typeof fetch
+    expect(await withArchiveCache(options, tag, root, async dir => !!dir)).toBe(
+      false
+    )
+    expect(ignored).toBe(true)
+    expect(await readdir(root)).toEqual([])
+  })
+
+  it('keeps the installation if reservation fails after a miss', async () => {
+    process.env.ACTIONS_CACHE_MODE = 'write-only'
+    let attempted = false
+    globalThis.fetch = (async () => {
+      attempted = true
+      return new Response(null, { status: 503 })
+    }) as unknown as typeof fetch
+    const result = await withArchiveCache(options, tag, root, async dir => {
+      for (const name of files)
+        await writeFile(join(dir!, 'rhun-archives-v1', name), 'data')
+      return 'installed'
+    })
+    expect(result).toBe('installed')
+    expect(attempted).toBe(true)
+    expect(await readdir(root)).toEqual([])
+  })
+
   it('keeps a verified install when another writer wins or the service fails', async () => {
     await seed()
     process.env.ACTIONS_CACHE_MODE = 'write-only'
