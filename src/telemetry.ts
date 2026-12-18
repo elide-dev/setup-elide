@@ -1,3 +1,5 @@
+import pkg from '../package.json' with { type: 'json' }
+import trust from './rhun-trust.json' with { type: 'json' }
 import type { Component, Compression } from './options'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
@@ -26,6 +28,30 @@ type Stage =
   | 'verify'
   | 'resolve'
 const active = new AsyncLocalStorage<Span>()
+
+// Git archives expand the marker at the action commit. A checkout can still
+// supply a full action pin. GITHUB_SHA belongs to the calling workflow.
+function actionInfo(): Properties {
+  const info: Properties = { action_version: 'v' + pkg.version }
+  const ref = process.env.GITHUB_ACTION_REF ?? ''
+  const sha = /^[0-9a-f]{40}$/i
+  if (sha.test(ref)) info.action_sha = ref.toLowerCase()
+  if (
+    sha.test(ref) ||
+    /^v\d{1,4}(?:\.\d{1,4}){0,2}(?:-rc\.\d{1,4})?$/.test(ref)
+  )
+    info.action_ref = ref
+  try {
+    const revision = readFileSync(
+      new URL('../dist/revision.txt', import.meta.url),
+      'utf8'
+    ).trim()
+    if (sha.test(revision)) info.action_sha = revision.toLowerCase()
+  } catch {
+    // A repackaged action can omit the revision file.
+  }
+  return info
+}
 
 function repositoryInfo(): Properties {
   const { GITHUB_REPOSITORY: repo, GITHUB_EVENT_PATH: path } = process.env
@@ -81,6 +107,7 @@ function start(
     ROOT_CONTEXT
   )
   const properties: Properties = {
+    ...actionInfo(),
     ...repositoryInfo(),
     os: options.os,
     arch: options.arch,
@@ -188,6 +215,7 @@ export async function withSpan<T>(
   fn: () => Promise<T>
 ): Promise<T> {
   const state = current
+  if (state && name === 'rhun') state.properties.rhun_version = trust.version
   const stage = name.split('.', 1)[0]
   const span = state?.tracer.startSpan(
     name,

@@ -49,9 +49,13 @@ jobs:
       - name: "Build: Package Artifact"
         run: |
           TAG="${GITHUB_REF_NAME}"
+          test "$TAG" = "v$(jq -r .version package.json)"
+          git archive HEAD dist/revision.txt | tar -x dist/revision.txt
+          test "$(cat dist/revision.txt)" = "$(git rev-parse HEAD)"
           mkdir -p artifacts
           tar -czf "artifacts/setup-elide-${TAG}.tar.gz" \
             action.yml \
+            dist/revision.txt \
             dist/index.js \
             dist/index.js.LEGAL.txt \
             dist/native \

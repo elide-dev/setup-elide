@@ -32,6 +32,8 @@ function reset() {
       key.startsWith('OTEL_') ||
       [
         'GITHUB_EVENT_PATH',
+        'GITHUB_ACTION_REF',
+        'GITHUB_SHA',
         'DO_NOT_TRACK',
         'RUNNER_ENVIRONMENT',
         'GITHUB_ACTIONS',
@@ -122,6 +124,38 @@ describe('runner policy', () => {
 })
 
 describe('PostHog and OpenTelemetry', () => {
+  it('identifies a pinned action on both exports, even on failure', async () => {
+    const pin = 'a1'.repeat(20)
+    process.env.GITHUB_ACTION_REF = pin
+    process.env.GITHUB_SHA = 'b2'.repeat(20)
+    initTelemetry(true, opts)
+    reportError(new Error('download failed'))
+    await flushTelemetry()
+    expect(posthogEvent().properties).toMatchObject({
+      action_version: 'v5.0.0-rc.10',
+      action_ref: pin,
+      action_sha: pin
+    })
+    for (const { body } of calls) {
+      expect(body.toString()).toContain('action_sha')
+      expect(body.toString()).toContain(pin)
+      expect(body.toString()).not.toContain(process.env.GITHUB_SHA)
+    }
+    expect(calls).toHaveLength(2)
+  })
+  it('never substitutes a caller commit or exports arbitrary refs', async () => {
+    process.env.GITHUB_SHA = 'b2'.repeat(20)
+    process.env.GITHUB_ACTION_REF = 'private-branch'
+    initTelemetry(true, opts)
+    recordResult('v2', true, true)
+    await flushTelemetry()
+    const { properties } = posthogEvent()
+    expect(properties.action_sha).toBeUndefined()
+    expect(properties.action_ref).toBeUndefined()
+    expect(properties.rhun_version).toBeUndefined()
+    for (const { body } of calls)
+      expect(body.toString()).not.toMatch(/private-branch|(?:b2){20}/)
+  })
   it('sends one personless event and one trace with step and total timings', async () => {
     initTelemetry(true, opts, Date.now() - 120)
     await withSpan('install.archive', async () => {
@@ -229,11 +263,14 @@ describe('PostHog and OpenTelemetry', () => {
     expect(stepTimings().size).toBe(6)
     expect(stepTimings().get('rhun.python.extract')).toBe(5)
     expect(calls).toHaveLength(0)
+    process.env.GITHUB_ACTION_REF = 'v5.0.0-rc.10'
     initTelemetry(true, { ...opts, installer: 'v2' }, Date.now() - 100)
     await withSpan('rhun', async () => recordRhunEvents(output, ['python']))
     await flushTelemetry()
     expect(posthogEvent().properties).toMatchObject({
       compression: 'tzst',
+      action_ref: 'v5.0.0-rc.10',
+      rhun_version: '0.12',
       rhun_base_source: 'cdn',
       rhun_python_format: 'zip',
       rhun_python_jobs: 4,

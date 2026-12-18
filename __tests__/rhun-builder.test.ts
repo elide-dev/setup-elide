@@ -21,6 +21,9 @@ async function withBuilder(
   const pin = await Bun.file(
     join(import.meta.dirname, '../src/rhun-trust.json')
   ).json()
+  expect(pin.builder).toBe(
+    `https://github.com/elide-dev/rhun/releases/download/${pin.version}/rhun.exe`
+  )
   expect(await sha256(builder!)).toBe(pin.sha256)
   const root = await mkdtemp(join(tmpdir(), 'rhun-'))
   const run = (exe: string, ...args: string[]) =>
@@ -142,7 +145,7 @@ linux amd64 base default glibc>=2.17 txz 471950632 0eb9c2bb1dca1d0f4d4c457f0f227
 
 for (const format of ['zip', 'tzst', 'tgz', 'txz'])
   it.skipIf(!builder)(
-    `verifies and installs a signed Rhun 0.11 ${format} runtime and Python overlay`,
+    `verifies and installs a signed Rhun 0.12 ${format} runtime and Python overlay`,
     async () => {
       await withBuilder(async (root, run, sign) => {
         await mkdir(join(root, 'bin'))

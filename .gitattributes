@@ -1,1 +1,2 @@
 dist/** -diff linguist-generated=true
+dist/revision.txt export-subst

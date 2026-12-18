@@ -145,6 +145,8 @@ export async function installRhun(
       )
   )
   core.setOutput('archive-cache-hit', String(archiveHit))
-  core.info('🔏 Rhun 0.11 verified the installer and GitHub release')
+  core.info(
+    `🔏 Rhun ${trust.version} verified the installer and GitHub release`
+  )
   core.info('⬇️  ' + formats.join(' + '))
 }
