@@ -435,7 +435,7 @@ export async function run(
         recordFallback(err)
         const tag = selection.version?.tag_name ?? requested
         core.warning(
-          `Installer v2 failed. Retrying ${tag} with v1 and required release verification.`,
+          `Installer v2 failed${errnoSuffix(err)}. Retrying ${tag} with v1 and required release verification.`,
           { title: 'Elide installer fallback' }
         )
         return attempt({
@@ -483,4 +483,10 @@ export async function run(
   } finally {
     await flushTelemetry()
   }
+}
+
+// Only a system error code: messages can carry URLs or tokens.
+function errnoSuffix(err: unknown) {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code
+  return code && /^E[A-Z]+$/.test(code) ? ` (${code})` : ''
 }

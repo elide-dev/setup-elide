@@ -19,10 +19,10 @@ This installs the latest release build of Elide and adds it to the `PATH`.
 
 ## Python and verified installs
 
-To try the v5 prerelease, pin `elide-dev/setup-elide@v5.0.0-rc.10`. The `v4` tag still tracks the stable release.
+To try the v5 prerelease, pin `elide-dev/setup-elide@v5.0.0-rc.11`. The `v4` tag still tracks the stable release.
 
 ```yaml
-- uses: elide-dev/setup-elide@v5.0.0-rc.10
+- uses: elide-dev/setup-elide@v5.0.0-rc.11
   with:
     version: '1.6.4'
     components: |
@@ -43,7 +43,7 @@ RC10 uses [Rhun](https://github.com/elide-dev/rhun) (`installer: v2`) by default
 If v2 fails, the action automatically retries once with the verified v1 archive installer. Set `installer: v1` to bypass Rhun, or pin `elide-dev/setup-elide@v5.0.0-rc.2` to keep the previous defaults.
 
 ```yaml
-- uses: elide-dev/setup-elide@v5.0.0-rc.10
+- uses: elide-dev/setup-elide@v5.0.0-rc.11
   with:
     version: '1.6.4'
     components: python
@@ -93,7 +93,7 @@ steps:
         release-assets.githubusercontent.com:443
         dl.elide.dev:443
 
-  - uses: elide-dev/setup-elide@v5.0.0-rc.10
+  - uses: elide-dev/setup-elide@v5.0.0-rc.11
     with:
       version: '1.6.4'
       verify: 'true'
@@ -268,7 +268,7 @@ For a specific compression choice, set both `installer: v2` and `compression: gz
 With `installer: v1` or `archive`, `compression: auto` prefers gzip on Linux and macOS. On Linux AMD64, Linux ARM64 and Apple silicon, the action uses a [bundled native helper](native/README.md) to extract verified gzip runtimes into a private staging directory. The helper needs no extra downloads. If it cannot run, the action discards partial output and retries with system tar using the same verified archive. Custom paths, unverified downloads and component overlays use the standard extractor. Windows uses ZIP with v1. On slower connections, try `compression: xz` to download fewer bytes. Elide 1.6.4 for Linux AMD64 is 472 MB as xz and 670 MB as gzip.
 
 ```yaml
-- uses: elide-dev/setup-elide@v5.0.0-rc.10
+- uses: elide-dev/setup-elide@v5.0.0-rc.11
   with:
     version: '1.6.4'
     installer: v2
@@ -288,7 +288,7 @@ Cache hits trust the local runner. Only share the cache with trusted jobs. Set `
 On GitHub-hosted runners, `telemetry: 'true'` is the default. Self-hosted runners, unrecognized runners and local runs send nothing, including to custom collectors. Set `telemetry: 'false'` to disable both analytics and traces for this action.
 
 ```yaml
-- uses: elide-dev/setup-elide@v5.0.0-rc.10
+- uses: elide-dev/setup-elide@v5.0.0-rc.11
   with:
     telemetry: 'false'
 ```
@@ -305,7 +305,7 @@ The action sends one `setup-elide.install` event and a matching OpenTelemetry tr
 Configure an OTLP/HTTP endpoint to receive traces exclusively. The action skips the PostHog event and sends no data to Elide in this mode.
 
 ```yaml
-- uses: elide-dev/setup-elide@v5.0.0-rc.10
+- uses: elide-dev/setup-elide@v5.0.0-rc.11
   env:
     OTEL_EXPORTER_OTLP_ENDPOINT: https://collector.example.org
     OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTLP_HEADERS }}

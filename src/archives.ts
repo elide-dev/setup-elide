@@ -87,6 +87,30 @@ function cachePath(options: Options, tag: string, verified: boolean) {
   return join(root, 'setup-elide-v1', digest)
 }
 
+// Windows refuses to rename a directory while any file in it is open, as scanners hold freshly
+// extracted executables for a moment.
+const LOCKED = new Set(['EPERM', 'EACCES', 'EBUSY'])
+
+function locked(err: unknown) {
+  return LOCKED.has((err as NodeJS.ErrnoException)?.code ?? '')
+}
+
+export async function publishRename(
+  from: string,
+  to: string,
+  delays = process.platform === 'win32' ? [250, 500, 1000, 2000, 4000] : [],
+  move: (from: string, to: string) => Promise<void> = rename
+) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await move(from, to)
+    } catch (err) {
+      if (!locked(err) || attempt >= delays.length) throw err
+      await new Promise(done => setTimeout(done, delays[attempt]))
+    }
+  }
+}
+
 export function installed(
   options: Options,
   version: ElideVersionInfo,
@@ -285,7 +309,7 @@ export async function installArchives(
     if (cache) {
       // A same-filesystem rename publishes a complete install without copying gigabytes.
       try {
-        await rename(home, cache)
+        await publishRename(home, cache)
         return {
           ...installed(options, version, cache, verified, false),
           native
@@ -293,8 +317,12 @@ export async function installArchives(
       } catch (err) {
         // Another job may have published this exact version in the meantime.
         const winner = cachedRelease(options, tag, verified)
-        if (!winner) throw err
-        return winner
+        if (winner) return winner
+        if (!locked(err)) throw err
+        // The cache is an optimization: use the complete install where it is.
+        core.warning(
+          `Could not publish Elide ${tag} to the tool cache (${(err as NodeJS.ErrnoException).code}); using it from ${home}`
+        )
       }
     }
     keep = !explicit
