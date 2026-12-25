@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import pkg from '../package.json' with { type: 'json' }
 import buildOptions from '../src/options'
 import {
   initTelemetry,
@@ -132,7 +133,7 @@ describe('PostHog and OpenTelemetry', () => {
     reportError(new Error('download failed'))
     await flushTelemetry()
     expect(posthogEvent().properties).toMatchObject({
-      action_version: 'v5.0.0-rc.10',
+      action_version: `v${pkg.version}`,
       action_ref: pin,
       action_sha: pin
     })

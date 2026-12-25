@@ -98,10 +98,9 @@ jobs:
         with:
           body_path: ${{ hashFiles(format('.github/releases/{0}.md', github.ref_name)) && format('.github/releases/{0}.md', github.ref_name) || '' }}
           generate_release_notes: ${{ !hashFiles(format('.github/releases/{0}.md', github.ref_name)) }}
-          # An immutable prerelease must stay in draft until all uploads finish.
-          draft: ${{ contains(github.ref_name, '-') }}
+          # An immutable release must stay in draft until all uploads finish.
+          draft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
-          make_latest: ${{ !contains(github.ref_name, '-') }}
           fail_on_unmatched_files: true
           files: |
             ${{ env.ARTIFACT }}
@@ -109,21 +108,23 @@ jobs:
             artifacts/sbom.spdx.json
             artifacts/setup-elide-${{ github.ref_name }}.tar.gz.cosign-bundle
 
-      - name: "Release: Publish Prerelease"
-        if: ${{ contains(github.ref_name, '-') }}
+      - name: "Release: Publish"
         env:
           GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ contains(github.ref_name, '-') }}
           RELEASE_ID: ${{ steps.release.outputs.id }}
         run: |
           release="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
           archive="setup-elide-$GITHUB_REF_NAME.tar.gz"
-          gh api "$release" | jq -e --arg tag "$GITHUB_REF_NAME" --arg file "$archive" '
-            .draft and .prerelease and .tag_name == $tag and
+          gh api "$release" | jq -e --arg tag "$GITHUB_REF_NAME" --arg file "$archive" --argjson pre "$PRERELEASE" '
+            .draft and (.prerelease == $pre) and .tag_name == $tag and
             ([.assets[] | select(.state == "uploaded" and .size > 0) | .name] | sort) ==
             ([$file, ($file + ".sha256"), ($file + ".cosign-bundle"), "sbom.spdx.json"] | sort)
           '
+          latest=true
+          if [[ "$PRERELEASE" == true ]]; then latest=false; fi
           gh api --method PATCH "$release" \
-            -F draft=false -F prerelease=true -f make_latest=false --silent
+            -F draft=false -F prerelease="$PRERELEASE" -f make_latest="$latest" --silent
 
       - name: "Release: Update Major Tag"
         if: ${{ !contains(github.ref_name, '-') }}
